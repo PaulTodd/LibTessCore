@@ -55,7 +55,7 @@ internal struct ActiveRegionRec
 
 public partial class Tess
 {
-    private ActiveRegionRec[] _regions = new ActiveRegionRec[64];
+    private ActiveRegionRec[] _regions = Array.Empty<ActiveRegionRec>();
     private int _regionCount;
     private int _regionFree = Mesh.Nil;
 
@@ -73,7 +73,7 @@ public partial class Tess
         {
             if (_regionCount == _regions.Length)
             {
-                Array.Resize(ref _regions, _regions.Length * 2);
+                Array.Resize(ref _regions, checked(Math.Max(64, _regions.Length * 2)));
             }
             reg = _regionCount++;
         }
@@ -500,7 +500,7 @@ public partial class Tess
         {
             m._vertData[isect] = _combineCallback(
                 m.V(isect)._coords,
-                new object[] { m._vertData[orgUp], m._vertData[dstUp], m._vertData[orgLo], m._vertData[dstLo] },
+                new object?[] { m._vertData[orgUp], m._vertData[dstUp], m._vertData[orgLo], m._vertData[dstLo] },
                 new Real[] { w0, w1, w2, w3 }
             );
         }

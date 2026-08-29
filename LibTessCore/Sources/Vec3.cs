@@ -32,7 +32,6 @@
 */
 
 using System;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
 #if DOUBLE
@@ -94,10 +93,19 @@ public struct Vec3
         dot = u.X * v.X + u.Y * v.Y + u.Z * v.Z;
     }
 
+    /// <summary>
+    /// Normalizes the vector in place. A zero-length (or non-finite) vector
+    /// has no direction to keep, so instead of silently filling the caller's
+    /// data with NaN this throws.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The vector's length is zero or not finite.</exception>
     public static void Normalize(ref Vec3 v)
     {
         var len = v.X * v.X + v.Y * v.Y + v.Z * v.Z;
-        Debug.Assert(len >= 0.0f);
+        if (!(len > 0.0f) || Real.IsInfinity(len))
+        {
+            throw new InvalidOperationException("Cannot normalize a vector with zero or non-finite length.");
+        }
         len = 1.0f / (Real)Math.Sqrt(len);
         v.X *= len;
         v.Y *= len;

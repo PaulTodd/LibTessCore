@@ -107,11 +107,14 @@ internal sealed class Mesh
     internal const int EHead = 0;       // edge list head sentinel (pair 0/1)
     internal const int EHeadSym = 1;
 
-    internal VertexRec[] _verts = new VertexRec[64];
-    internal StRec[] _st = new StRec[64];
-    internal object[] _vertData = new object[64];
-    internal FaceRec[] _faces = new FaceRec[64];
-    internal EdgeRec[] _edges = new EdgeRec[128];
+    // Arenas start empty and grow on first use, so a Tess that never
+    // tessellates costs no arrays, and TrimExcess can drop a large job's
+    // high-water storage back to nothing.
+    internal VertexRec[] _verts = Array.Empty<VertexRec>();
+    internal StRec[] _st = Array.Empty<StRec>();
+    internal object?[] _vertData = Array.Empty<object>();
+    internal FaceRec[] _faces = Array.Empty<FaceRec>();
+    internal EdgeRec[] _edges = Array.Empty<EdgeRec>();
 
     private int _vertCount, _faceCount, _edgeCount;
     private int _vertFree = Nil, _faceFree = Nil, _edgeFree = Nil;
@@ -178,9 +181,10 @@ internal sealed class Mesh
         {
             if (_vertCount == _verts.Length)
             {
-                Array.Resize(ref _verts, _verts.Length * 2);
-                Array.Resize(ref _st, _st.Length * 2);
-                Array.Resize(ref _vertData, _vertData.Length * 2);
+                int newSize = checked(Math.Max(64, _verts.Length * 2));
+                Array.Resize(ref _verts, newSize);
+                Array.Resize(ref _st, newSize);
+                Array.Resize(ref _vertData, newSize);
             }
             v = _vertCount++;
         }
@@ -207,7 +211,7 @@ internal sealed class Mesh
         {
             if (_faceCount == _faces.Length)
             {
-                Array.Resize(ref _faces, _faces.Length * 2);
+                Array.Resize(ref _faces, checked(Math.Max(64, _faces.Length * 2)));
             }
             f = _faceCount++;
         }
@@ -233,7 +237,7 @@ internal sealed class Mesh
         {
             if (_edgeCount + 2 > _edges.Length)
             {
-                Array.Resize(ref _edges, _edges.Length * 2);
+                Array.Resize(ref _edges, checked(Math.Max(128, _edges.Length * 2)));
             }
             e = _edgeCount;
             _edgeCount += 2;
@@ -306,6 +310,36 @@ internal sealed class Mesh
     public void ClearData()
     {
         Array.Clear(_vertData, 0, _vertCount);
+    }
+
+    /// <summary>
+    /// Abandons the mesh contents wholesale — used after a failed tessellation,
+    /// when the linked structure is mid-surgery and cannot be trusted. Every
+    /// payload slot is cleared (the high-water mark is unknown on this path)
+    /// and the arenas are kept for reuse; the next Init starts fresh.
+    /// </summary>
+    public void Discard()
+    {
+        Array.Clear(_vertData);
+        _vertCount = 0;
+        _faceCount = 0;
+        _edgeCount = 0;
+        _vertFree = _faceFree = _edgeFree = Nil;
+    }
+
+    /// <summary>
+    /// Releases all arena storage entirely, returning the mesh to its
+    /// just-constructed footprint. Used by <see cref="Tess.TrimExcess"/> after
+    /// an atypically large job.
+    /// </summary>
+    public void Trim()
+    {
+        Discard();
+        _verts = Array.Empty<VertexRec>();
+        _st = Array.Empty<StRec>();
+        _vertData = Array.Empty<object?>();
+        _faces = Array.Empty<FaceRec>();
+        _edges = Array.Empty<EdgeRec>();
     }
 
     // ---- primitive topology (was MeshUtils) ------------------------------

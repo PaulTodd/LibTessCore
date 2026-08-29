@@ -104,9 +104,9 @@ public enum ContourOrientation
 public struct ContourVertex
 {
     public Vec3 Position;
-    public object Data;
+    public object? Data;
 
-    public ContourVertex(Vec3 position, object data = null)
+    public ContourVertex(Vec3 position, object? data = null)
     {
         Position = position;
         Data = data;
@@ -115,7 +115,7 @@ public struct ContourVertex
     public override readonly string ToString() => $"{Position}, {Data}";
 }
 
-public delegate object CombineCallback(Vec3 position, object[] data, Real[] weights);
+public delegate object? CombineCallback(Vec3 position, object?[] data, Real[] weights);
 
 /// <summary>
 /// Tessellator, the main class to use.
@@ -158,11 +158,13 @@ public partial class Tess
 
     private WindingRule _windingRule;
 
-    private Dict _dict;
-    private PriorityQueue _pq;
+    // Created lazily on first tessellation and discarded by TrimExcess and
+    // failure recovery; null! keeps the sweep code free of null-forgiveness noise.
+    private Dict _dict = null!;
+    private PriorityQueue _pq = null!;
     private int _event = Mesh.Nil;
 
-    private CombineCallback _combineCallback;
+    private CombineCallback? _combineCallback;
 
     // Reserved arena slot used as the search key in ConnectLeftVertex;
     // never enters the dictionary and is never freed.
@@ -227,9 +229,11 @@ public partial class Tess
     public Vec3 Normal => _normal;
 
     /// <summary>
-    /// Vertices of the tessellated mesh. Only the first <see cref="VertexCount"/>
-    /// entries are meaningful; the array is longer than that when
-    /// <see cref="ReuseOutputBuffers"/> is set.
+    /// Vertices of the tessellated mesh. Never null: empty before the first
+    /// tessellation, after a no-input call, after <see cref="Reset"/> /
+    /// <see cref="TrimExcess"/>, and after a failed call. Only the first
+    /// <see cref="VertexCount"/> entries are meaningful; the array can be
+    /// longer than that when <see cref="ReuseOutputBuffers"/> is set.
     /// </summary>
     public ContourVertex[] Vertices => _vertices;
     /// <summary>
@@ -239,8 +243,9 @@ public partial class Tess
 
     /// <summary>
     /// Indices of the tessellated mesh. See <see cref="ElementType"/> for details on data layout.
-    /// Only the first <see cref="ElementCount"/> elements are meaningful; the array is
-    /// longer than that when <see cref="ReuseOutputBuffers"/> is set.
+    /// Never null (see <see cref="Vertices"/>). Only the first <see cref="ElementCount"/>
+    /// elements are meaningful; the array can be longer than that when
+    /// <see cref="ReuseOutputBuffers"/> is set.
     /// </summary>
     public int[] Elements => _elements;
     /// <summary>
@@ -255,9 +260,9 @@ public partial class Tess
 
         _windingRule = WindingRule.EvenOdd;
 
-        _vertices = null;
+        _vertices = Array.Empty<ContourVertex>();
         _vertexCount = 0;
-        _elements = null;
+        _elements = Array.Empty<int>();
         _elementCount = 0;
     }
 
@@ -589,18 +594,18 @@ public partial class Tess
     {
         if (!ReuseOutputBuffers)
         {
-            _elements = new int[elementCapacity];
-            _vertices = new ContourVertex[vertexCount];
+            _elements = elementCapacity == 0 ? Array.Empty<int>() : new int[elementCapacity];
+            _vertices = vertexCount == 0 ? Array.Empty<ContourVertex>() : new ContourVertex[vertexCount];
             _verticesFilled = vertexCount;
             _verticesHadData = false;
             return;
         }
 
-        if (_elements == null || _elements.Length < elementCapacity)
+        if (_elements.Length < elementCapacity)
         {
             _elements = new int[elementCapacity];
         }
-        if (_vertices == null || _vertices.Length < vertexCount)
+        if (_vertices.Length < vertexCount)
         {
             _vertices = new ContourVertex[vertexCount];
         }
@@ -610,6 +615,17 @@ public partial class Tess
         }
         _verticesFilled = vertexCount;
         _verticesHadData = false;
+    }
+
+    /// <summary>
+    /// Presents a deterministic empty result: zero counts, never-null arrays,
+    /// and no stale payload reference left in a reused vertex buffer.
+    /// </summary>
+    private void SetEmptyOutput()
+    {
+        _vertexCount = 0;
+        _elementCount = 0;
+        EnsureOutputBuffers(0, 0);
     }
 
     private void OutputPolymesh(ElementType elementType, int polySize)
@@ -794,6 +810,104 @@ public partial class Tess
         }
     }
 
+    static void ValidateOrientation(ContourOrientation forceOrientation)
+    {
+        if (forceOrientation != ContourOrientation.Original
+            && forceOrientation != ContourOrientation.Clockwise
+            && forceOrientation != ContourOrientation.CounterClockwise)
+        {
+            throw new ArgumentOutOfRangeException(nameof(forceOrientation), forceOrientation,
+                "Unknown ContourOrientation value.");
+        }
+    }
+
+    static void ValidateContour(ReadOnlySpan<ContourVertex> vertices)
+    {
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            ref readonly var p = ref vertices[i].Position;
+            if (!Real.IsFinite(p.X) || !Real.IsFinite(p.Y) || !Real.IsFinite(p.Z))
+            {
+                throw new ArgumentException(
+                    $"Contour vertex {i} has a non-finite coordinate ({p.X}, {p.Y}, {p.Z}); NaN and infinity are not tessellatable.",
+                    nameof(vertices));
+            }
+        }
+    }
+
+    static void ValidateContour(IList<ContourVertex> vertices)
+    {
+        for (int i = 0; i < vertices.Count; i++)
+        {
+            var p = vertices[i].Position;
+            if (!Real.IsFinite(p.X) || !Real.IsFinite(p.Y) || !Real.IsFinite(p.Z))
+            {
+                throw new ArgumentException(
+                    $"Contour vertex {i} has a non-finite coordinate ({p.X}, {p.Y}, {p.Z}); NaN and infinity are not tessellatable.",
+                    nameof(vertices));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Discards any contours added since the last tessellation together with
+    /// the current result, leaving the instance empty but keeping its internal
+    /// capacity for reuse. Use <see cref="TrimExcess"/> to release the
+    /// capacity as well.
+    /// </summary>
+    public void Reset()
+    {
+        _mesh.Discard();
+        _meshInitialized = false;
+        _combineCallback = null;
+        _normal = Vec3.Zero;
+        SetEmptyOutput();
+    }
+
+    /// <summary>
+    /// Releases all internal storage — mesh arenas, sweep structures and the
+    /// output arrays (even with <see cref="ReuseOutputBuffers"/> set) — and
+    /// discards any pending contours and current result. Call after an
+    /// atypically large job so the instance stops holding that job's
+    /// high-water memory; the next tessellation simply reallocates what it
+    /// needs.
+    /// </summary>
+    public void TrimExcess()
+    {
+        Reset();
+        _mesh.Trim();
+        _dict = null!;
+        _pq = null!;
+        _regions = Array.Empty<ActiveRegionRec>();
+        _regionCount = 0;
+        _regionFree = Mesh.Nil;
+        _scratchRegion = Mesh.Nil;
+        _vertices = Array.Empty<ContourVertex>();
+        _elements = Array.Empty<int>();
+        _verticesFilled = 0;
+        _verticesHadData = false;
+    }
+
+    /// <summary>
+    /// Puts the instance back into a defined, reusable state after an
+    /// exception escaped mid-sweep. The mesh links, dictionary, priority queue
+    /// and active regions may all be mid-surgery, so the transient structures
+    /// are discarded outright rather than trusted, and the result presented is
+    /// a deterministic empty one.
+    /// </summary>
+    private void ResetAfterFailure()
+    {
+        _mesh.Discard();
+        _meshInitialized = false;
+        _dict = null!;
+        _pq = null!;
+        _regionCount = 0;
+        _regionFree = Mesh.Nil;
+        _scratchRegion = Mesh.Nil;
+        _event = Mesh.Nil;
+        SetEmptyOutput();
+    }
+
     private static Real SignedArea(IList<ContourVertex> vertices)
     {
         Real area = 0.0f;
@@ -836,8 +950,15 @@ public partial class Tess
     /// <see cref="ContourOrientation.Clockwise"/> and <see cref="ContourOrientation.CounterClockwise"/>
     /// force the vertices to have a specified orientation.
     /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="vertices"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="forceOrientation"/> is not a defined value.</exception>
+    /// <exception cref="ArgumentException">A vertex coordinate is NaN or infinite.</exception>
     public void AddContour(ContourVertex[] vertices, ContourOrientation forceOrientation = ContourOrientation.Original)
     {
+        if (vertices == null)
+        {
+            throw new ArgumentNullException(nameof(vertices));
+        }
         AddContourInternal(vertices, forceOrientation);
     }
 
@@ -847,6 +968,8 @@ public partial class Tess
     /// </summary>
     public void AddContour(ReadOnlySpan<ContourVertex> vertices, ContourOrientation forceOrientation = ContourOrientation.Original)
     {
+        ValidateOrientation(forceOrientation);
+        ValidateContour(vertices);
         bool reverse = ContourSetup(
             forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
 
@@ -868,8 +991,15 @@ public partial class Tess
     /// <see cref="ContourOrientation.Clockwise"/> and <see cref="ContourOrientation.CounterClockwise"/>
     /// force the vertices to have a specified orientation.
     /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="vertices"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="forceOrientation"/> is not a defined value.</exception>
+    /// <exception cref="ArgumentException">A vertex coordinate is NaN or infinite.</exception>
     public void AddContour(IList<ContourVertex> vertices, ContourOrientation forceOrientation = ContourOrientation.Original)
     {
+        if (vertices == null)
+        {
+            throw new ArgumentNullException(nameof(vertices));
+        }
         AddContourInternal(vertices, forceOrientation);
     }
 
@@ -926,6 +1056,8 @@ public partial class Tess
     // Array fast path: element access goes through 'in' references, no copies.
     private void AddContourInternal(ContourVertex[] vertices, ContourOrientation forceOrientation)
     {
+        ValidateOrientation(forceOrientation);
+        ValidateContour(vertices);
         bool reverse = ContourSetup(
             forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
 
@@ -945,6 +1077,8 @@ public partial class Tess
             return;
         }
 
+        ValidateOrientation(forceOrientation);
+        ValidateContour(vertices);
         bool reverse = ContourSetup(
             forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
 
@@ -965,63 +1099,119 @@ public partial class Tess
     /// <param name="polySize"> Number of vertices per polygon if output is polygons. </param>
     /// <param name="combineCallback"> Interpolator used to determine the data payload of generated vertices. </param>
     /// <param name="normal"> Normal of the input contours. If set to zero, the normal will be calculated during tessellation. </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="windingRule"/> or <paramref name="elementType"/> is not a defined value,
+    /// or <paramref name="polySize"/> is less than 3 for polygon output.
+    /// </exception>
+    /// <exception cref="ArgumentException"><paramref name="normal"/> has a NaN or infinite component.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// <see cref="SUnitX"/>/<see cref="SUnitY"/> are not finite or are both zero, or
+    /// <see cref="SentinelCoord"/> is not a finite positive value.
+    /// </exception>
+    /// <remarks>
+    /// If any exception escapes (including one thrown by the combine callback),
+    /// the instance is reset to an empty, reusable state: pending contours are
+    /// discarded, the outputs are empty, and no callback reference is retained.
+    /// </remarks>
     public void Tessellate(WindingRule windingRule = WindingRule.EvenOdd, ElementType elementType = ElementType.Polygons, int polySize = 3,
-        CombineCallback combineCallback = null, Vec3 normal = new Vec3())
+        CombineCallback? combineCallback = null, Vec3 normal = new Vec3())
     {
-        _normal = normal;
-        if (!ReuseOutputBuffers)
+        // Everything is validated before any state changes, so a rejected call
+        // leaves pending contours intact and tessellatable.
+        if (windingRule != WindingRule.EvenOdd && windingRule != WindingRule.NonZero
+            && windingRule != WindingRule.Positive && windingRule != WindingRule.Negative
+            && windingRule != WindingRule.AbsGeqTwo)
         {
-            _vertices = null;
-            _elements = null;
+            throw new ArgumentOutOfRangeException(nameof(windingRule), windingRule, "Unknown WindingRule value.");
         }
-        _vertexCount = 0;
-        _elementCount = 0;
+        if (elementType != ElementType.Polygons && elementType != ElementType.ConnectedPolygons
+            && elementType != ElementType.BoundaryContours)
+        {
+            throw new ArgumentOutOfRangeException(nameof(elementType), elementType, "Unknown ElementType value.");
+        }
+        if (elementType != ElementType.BoundaryContours && polySize < 3)
+        {
+            throw new ArgumentOutOfRangeException(nameof(polySize), polySize,
+                "polySize must be at least 3 for polygon output.");
+        }
+        if (!Real.IsFinite(normal.X) || !Real.IsFinite(normal.Y) || !Real.IsFinite(normal.Z))
+        {
+            throw new ArgumentException("The normal must have finite components (pass zero to compute it).", nameof(normal));
+        }
+        if (!Real.IsFinite(SUnitX) || !Real.IsFinite(SUnitY) || (SUnitX == 0.0f && SUnitY == 0.0f))
+        {
+            throw new InvalidOperationException("SUnitX and SUnitY must be finite and not both zero.");
+        }
+        if (!(SentinelCoord > 0.0f) || Real.IsInfinity(SentinelCoord))
+        {
+            throw new InvalidOperationException("SentinelCoord must be a finite positive value.");
+        }
 
+        _normal = normal;
         _windingRule = windingRule;
         _combineCallback = combineCallback;
+        SetEmptyOutput();
 
-        if (!_meshInitialized)
+        bool completed = false;
+        try
         {
-            return;
+            if (!_meshInitialized)
+            {
+                // No input: the empty result set above is the answer.
+                completed = true;
+                return;
+            }
+
+            // Determine the polygon normal and project vertices onto the plane
+            // of the polygon.
+            ProjectPolygon();
+
+            // ComputeInterior computes the planar arrangement specified
+            // by the given contours, and further subdivides this arrangement
+            // into regions.  Each region is marked "inside" if it belongs
+            // to the polygon, according to the rule given by windingRule.
+            // Each interior region is guaranteed be monotone.
+            ComputeInterior();
+
+            // If the user wants only the boundary contours, we throw away all edges
+            // except those which separate the interior from the exterior.
+            // Otherwise we tessellate all the regions marked "inside".
+            if (elementType == ElementType.BoundaryContours)
+            {
+                SetWindingNumber(1, true);
+            }
+            else
+            {
+                TessellateInterior();
+            }
+
+            _mesh.Check();
+
+            if (elementType == ElementType.BoundaryContours)
+            {
+                OutputContours();
+            }
+            else
+            {
+                OutputPolymesh(elementType, polySize);
+            }
+
+            // Release user-data references; the arenas themselves are recycled by
+            // the next AddContour.
+            _mesh.ClearData();
+            _meshInitialized = false;
+            completed = true;
         }
-
-        // Determine the polygon normal and project vertices onto the plane
-        // of the polygon.
-        ProjectPolygon();
-
-        // ComputeInterior computes the planar arrangement specified
-        // by the given contours, and further subdivides this arrangement
-        // into regions.  Each region is marked "inside" if it belongs
-        // to the polygon, according to the rule given by windingRule.
-        // Each interior region is guaranteed be monotone.
-        ComputeInterior();
-
-        // If the user wants only the boundary contours, we throw away all edges
-        // except those which separate the interior from the exterior.
-        // Otherwise we tessellate all the regions marked "inside".
-        if (elementType == ElementType.BoundaryContours)
+        finally
         {
-            SetWindingNumber(1, true);
+            // The callback must never outlive the call — it can root arbitrary
+            // user object graphs — and a failed sweep leaves structures that
+            // cannot be trusted for the next run.
+            _combineCallback = null;
+            if (!completed)
+            {
+                ResetAfterFailure();
+            }
         }
-        else
-        {
-            TessellateInterior();
-        }
-
-        _mesh.Check();
-
-        if (elementType == ElementType.BoundaryContours)
-        {
-            OutputContours();
-        }
-        else
-        {
-            OutputPolymesh(elementType, polySize);
-        }
-
-        // Release user-data references; the arenas themselves are recycled by
-        // the next AddContour.
-        _mesh.ClearData();
-        _meshInitialized = false;
     }
 }

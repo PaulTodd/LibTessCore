@@ -163,7 +163,7 @@ internal sealed class PriorityHeap
         int curr = ++_size;
         if ((curr * 2) > _max)
         {
-            _max <<= 1;
+            _max = checked(_max * 2);
             Array.Resize(ref _nodes, _max + 1);
             Array.Resize(ref _handles, _max + 1);
         }

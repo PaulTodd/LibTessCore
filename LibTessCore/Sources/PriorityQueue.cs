@@ -52,7 +52,7 @@ internal sealed class PriorityQueue
     private readonly Mesh _mesh;
     private readonly PriorityHeap _heap;
     private int[] _keys;
-    private int[] _order;
+    private int[] _order = Array.Empty<int>();
 
     private int _size, _max;
     private bool _initialized;
@@ -121,7 +121,7 @@ internal sealed class PriorityQueue
 
         p = 0;
         r = _size - 1;
-        if (_order == null || _order.Length < _size + 1)
+        if (_order.Length < _size + 1)
         {
             _order = new int[_size + 1];
         }
@@ -203,7 +203,7 @@ internal sealed class PriorityQueue
         int curr = _size;
         if (++_size >= _max)
         {
-            _max <<= 1;
+            _max = checked(_max * 2);
             Array.Resize(ref _keys, _max);
         }
 

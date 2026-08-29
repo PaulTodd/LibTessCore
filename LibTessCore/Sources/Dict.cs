@@ -88,7 +88,7 @@ internal sealed class Dict
         {
             if (_count == _nodes.Length)
             {
-                Array.Resize(ref _nodes, _nodes.Length * 2);
+                Array.Resize(ref _nodes, checked(_nodes.Length * 2));
             }
             n = _count++;
         }

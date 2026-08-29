@@ -46,31 +46,44 @@ namespace Bench
         public static void Measure(string label, string mode, int reps, Func<ulong> pass,
             Func<int> triangles, string suffix)
         {
-            // Warmup + correctness hash
+            // Warmup + correctness hash. Every subsequent pass must reproduce
+            // it exactly (indices AND coordinates) — a leg whose output drifts
+            // between passes is broken, and a silently different result would
+            // otherwise be reported as a timing.
             ulong hash = pass();
-            pass();
+            void Check(ulong h)
+            {
+                if (hash != 0 && h != hash)
+                {
+                    throw new InvalidOperationException(
+                        $"{label} {mode}: pass produced {h:X16} but warm-up produced {hash:X16} — output changed between passes");
+                }
+            }
+            Check(pass());
 
             var times = new List<double>();
             for (int r = 0; r < reps; r++)
             {
                 var sw = Stopwatch.StartNew();
-                pass();
+                ulong h = pass();
                 sw.Stop();
+                Check(h);
                 times.Add(sw.Elapsed.TotalMilliseconds);
             }
             times.Sort();
 
             long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-            pass();
+            Check(pass());
             long allocPerPass = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
 
             int gc0 = GC.CollectionCount(0);
-            for (int r = 0; r < 10; r++) pass();
+            for (int r = 0; r < 10; r++) Check(pass());
             int gen0Per10 = GC.CollectionCount(0) - gc0;
 
             string hashText = hash == 0 ? "" : $"hash={hash:X16}  ";
             Console.WriteLine($"{label,-7} {mode,-6} median={times[times.Count / 2],8:F2}ms  min={times[0],8:F2}ms  " +
-                $"alloc/pass={allocPerPass / 1024.0 / 1024.0,6:F2}MB  gen0/10pass={gen0Per10,3}  {hashText}tris={triangles()}{suffix}");
+                $"alloc/pass={allocPerPass / 1024.0 / 1024.0,6:F2}MB  gen0/10pass={gen0Per10,3}  " +
+                $"ws={Environment.WorkingSet / 1024.0 / 1024.0,6:F1}MB  {hashText}tris={triangles()}{suffix}");
         }
 
         /// <summary>Give each leg a clean GC slate so interleaved runs don't bleed into each other.</summary>

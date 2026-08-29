@@ -70,6 +70,16 @@ namespace Bench
                         Mix(tess.VertexCount);
                         var elements = tess.Elements;
                         for (int i = 0; i < tess.ElementCount * 3; i++) Mix(elements[i]);
+                        // Coordinates too, bitwise, so a change that moves a vertex
+                        // (not just reorders indices) breaks the hash. Runs inside
+                        // the timed pass for every leg equally.
+                        var vertices = tess.Vertices;
+                        for (int i = 0; i < tess.VertexCount; i++)
+                        {
+                            Mix(BitConverter.SingleToInt32Bits(vertices[i].Position.X));
+                            Mix(BitConverter.SingleToInt32Bits(vertices[i].Position.Y));
+                            Mix(BitConverter.SingleToInt32Bits(vertices[i].Position.Z));
+                        }
                     }
                 }
                 return hash;

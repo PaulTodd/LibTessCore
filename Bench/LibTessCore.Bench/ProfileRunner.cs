@@ -9,6 +9,15 @@ namespace Bench
 {
     public static class ProfileRunner
     {
+        // Mirror of NugetRunner.ToLegacy: the legacy package applies the two
+        // orientation labels inverted, so swap them to make the same request.
+        static LibTessDotNet.ContourOrientation ToLegacy(int orientation) => orientation switch
+        {
+            1 => LibTessDotNet.ContourOrientation.CounterClockwise,
+            2 => LibTessDotNet.ContourOrientation.Clockwise,
+            _ => LibTessDotNet.ContourOrientation.Original,
+        };
+
         public static void Run(int reps)
         {
             var shapes = BenchData.Load();
@@ -31,7 +40,7 @@ namespace Bench
                         nv[i].Position = new LibTessDotNet.Vec3(xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]);
                     }
                     l.Add((shape.Name, lv, (LibTessCore.ContourOrientation)orientation));
-                    n.Add((shape.Name, nv, (LibTessDotNet.ContourOrientation)orientation));
+                    n.Add((shape.Name, nv, ToLegacy(orientation)));
                 }
                 local.Add(l.ToArray());
                 legacy.Add(n.ToArray());

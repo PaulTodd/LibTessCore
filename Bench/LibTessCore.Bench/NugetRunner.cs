@@ -15,6 +15,18 @@ namespace Bench
             public (ContourVertex[] verts, ContourOrientation orientation)[] Contours;
         }
 
+
+        // LibTessCore uses the standard Cartesian convention (positive shoelace
+        // area = CCW); the legacy package applies the two labels inverted. Swap
+        // them here so both legs make the same GEOMETRIC request and stay
+        // output-comparable.
+        static ContourOrientation ToLegacy(int orientation) => orientation switch
+        {
+            1 => ContourOrientation.CounterClockwise,
+            2 => ContourOrientation.Clockwise,
+            _ => ContourOrientation.Original,
+        };
+
         static List<NativeShape> Convert(List<BenchShape> shapes)
         {
             var result = new List<NativeShape>();
@@ -26,7 +38,7 @@ namespace Bench
                     var verts = new ContourVertex[xyz.Length / 3];
                     for (int i = 0; i < verts.Length; i++)
                         verts[i].Position = new Vec3(xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]);
-                    contours.Add((verts, (ContourOrientation)orientation));
+                    contours.Add((verts, ToLegacy(orientation)));
                 }
                 result.Add(new NativeShape { Contours = contours.ToArray() });
             }
@@ -67,6 +79,14 @@ namespace Bench
                         Mix(tess.VertexCount);
                         var elements = tess.Elements;
                         for (int i = 0; i < tess.ElementCount * 3; i++) Mix(elements[i]);
+                        // Coordinates too, bitwise — mirror of LocalRunner.
+                        var vertices = tess.Vertices;
+                        for (int i = 0; i < tess.VertexCount; i++)
+                        {
+                            Mix(BitConverter.SingleToInt32Bits(vertices[i].Position.X));
+                            Mix(BitConverter.SingleToInt32Bits(vertices[i].Position.Y));
+                            Mix(BitConverter.SingleToInt32Bits(vertices[i].Position.Z));
+                        }
                     }
                 }
                 return hash;

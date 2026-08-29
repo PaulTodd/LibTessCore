@@ -79,10 +79,25 @@ public enum ElementType
     BoundaryContours
 }
 
+/// <summary>
+/// Forced orientation for an added contour, in the standard Cartesian XY
+/// convention: a contour whose signed area (shoelace formula over the input
+/// X/Y coordinates) is positive is counterclockwise, negative is clockwise.
+/// The decision looks only at the input X/Y values, exactly like
+/// <c>SignedArea</c>; Z plays no part even for polygons in another plane.
+///
+/// Note: LibTessDotNet applied these two labels with the opposite meaning
+/// (positive area was treated as clockwise). LibTessCore intentionally
+/// corrects this to the mathematical convention, so inputs that relied on the
+/// inverted behavior must swap Clockwise and CounterClockwise when migrating.
+/// </summary>
 public enum ContourOrientation
 {
+    /// <summary>Keep the orientation of the input vertices.</summary>
     Original,
+    /// <summary>Reverse the contour when its XY signed area is positive (CCW).</summary>
     Clockwise,
+    /// <summary>Reverse the contour when its XY signed area is negative (CW).</summary>
     CounterClockwise
 }
 
@@ -900,8 +915,12 @@ public partial class Tess
             _mesh.Init();
             _meshInitialized = true;
         }
-        return (forceOrientation == ContourOrientation.Clockwise && signedArea < 0.0f)
-            || (forceOrientation == ContourOrientation.CounterClockwise && signedArea > 0.0f);
+        // Standard Cartesian XY convention: positive shoelace area = CCW.
+        // Reverse only when the input has the opposite orientation from the
+        // one requested. (LibTessDotNet had this comparison inverted; see the
+        // ContourOrientation docs.)
+        return (forceOrientation == ContourOrientation.Clockwise && signedArea > 0.0f)
+            || (forceOrientation == ContourOrientation.CounterClockwise && signedArea < 0.0f);
     }
 
     // Array fast path: element access goes through 'in' references, no copies.

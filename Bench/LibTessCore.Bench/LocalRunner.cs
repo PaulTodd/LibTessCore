@@ -39,13 +39,15 @@ namespace Bench
         /// <summary>
         /// Modes: "fresh"/"reuse" run all five winding rules per shape;
         /// "fresh1"/"reuse1" run EvenOdd only (comparable to Poly2Tri).
-        /// "reuse*" recycles one Tess instance.
+        /// "reuse*" recycles one Tess instance; "reusebuf"/"reusebuf1" also set
+        /// ReuseOutputBuffers, which has no counterpart in the legacy package, so
+        /// those legs are for tracking this library against itself.
         /// </summary>
         public static void Run(string mode, int reps)
         {
             var shapes = Convert(BenchData.Load());
             var windings = mode.EndsWith("1") ? new[] { WindingRule.EvenOdd } : AllWindings;
-            var shared = mode.StartsWith("reuse") ? new Tess() : null;
+            var shared = mode.StartsWith("reuse") ? new Tess { ReuseOutputBuffers = mode.StartsWith("reusebuf") } : null;
 
             ulong Pass()
             {

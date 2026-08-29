@@ -219,6 +219,107 @@ namespace LibTessCore.Tests
             Assert.That(indices.ToArray(), Is.EqualTo(testData.Indices));
         }
 
+        [Test]
+        public void ReuseOutputBuffers_OverWholeCorpus_MatchesFreshInstanceExactly()
+        {
+            // One recycling tessellator is driven over every asset and winding
+            // rule and must agree, element for element and vertex for vertex,
+            // with a throwaway instance given the same input.
+            var shared = new Tess { ReuseOutputBuffers = true };
+
+            foreach (var asset in _loader.Assets)
+            {
+                foreach (WindingRule winding in Enum.GetValues(typeof(WindingRule)))
+                {
+                    var expected = new Tess();
+                    PolyConvert.ToTess(asset.Polygons, expected);
+                    expected.Tessellate(winding, ElementType.Polygons, 3);
+
+                    PolyConvert.ToTess(asset.Polygons, shared);
+                    shared.Tessellate(winding, ElementType.Polygons, 3);
+
+                    string where = asset.Name + ", " + winding;
+                    Assert.That(shared.ElementCount, Is.EqualTo(expected.ElementCount), where);
+                    Assert.That(shared.VertexCount, Is.EqualTo(expected.VertexCount), where);
+
+                    for (int i = 0; i < expected.ElementCount * 3; i++)
+                    {
+                        Assert.That(shared.Elements[i], Is.EqualTo(expected.Elements[i]), where + ", element " + i);
+                    }
+                    for (int i = 0; i < expected.VertexCount; i++)
+                    {
+                        Assert.That(shared.Vertices[i].Position.X, Is.EqualTo(expected.Vertices[i].Position.X), where + ", vertex " + i);
+                        Assert.That(shared.Vertices[i].Position.Y, Is.EqualTo(expected.Vertices[i].Position.Y), where + ", vertex " + i);
+                        Assert.That(shared.Vertices[i].Data, Is.EqualTo(expected.Vertices[i].Data), where + ", vertex " + i);
+                    }
+                }
+            }
+        }
+
+        static void AddSquare(Tess tess, float offset, object data)
+        {
+            tess.AddContour(new[]
+            {
+                new ContourVertex(new Vec3(offset, offset, 0), data),
+                new ContourVertex(new Vec3(offset + 1, offset, 0), data),
+                new ContourVertex(new Vec3(offset + 1, offset + 1, 0), data),
+                new ContourVertex(new Vec3(offset, offset + 1, 0), data),
+            });
+        }
+
+        [Test]
+        public void ReuseOutputBuffers_WhenSetKeepsTheSameArrays_AndClearsWhenOff()
+        {
+            var tess = new Tess { ReuseOutputBuffers = true };
+
+            AddSquare(tess, 0, null);
+            tess.Tessellate();
+            var firstElements = tess.Elements;
+            var firstVertices = tess.Vertices;
+
+            AddSquare(tess, 0, null);
+            tess.Tessellate();
+            Assert.That(tess.Elements, Is.SameAs(firstElements), "elements array should be recycled");
+            Assert.That(tess.Vertices, Is.SameAs(firstVertices), "vertices array should be recycled");
+
+            // The default stays allocate-per-call, so callers holding the old
+            // arrays keep seeing their own results.
+            var fresh = new Tess();
+            AddSquare(fresh, 0, null);
+            fresh.Tessellate();
+            var freshElements = fresh.Elements;
+            AddSquare(fresh, 0, null);
+            fresh.Tessellate();
+            Assert.That(fresh.Elements, Is.Not.SameAs(freshElements));
+        }
+
+        [Test]
+        public void ReuseOutputBuffers_AfterSmallerResult_DropsStaleVertexData()
+        {
+            // A big run followed by a small one leaves slots past VertexCount
+            // untouched. They must not keep the previous run's user data alive.
+            var tess = new Tess { ReuseOutputBuffers = true };
+
+            var bulky = new object();
+            for (int i = 0; i < 12; i++)
+            {
+                AddSquare(tess, i * 3, bulky);
+            }
+            tess.Tessellate();
+            int bigVertexCount = tess.VertexCount;
+            int capacity = tess.Vertices.Length;
+
+            AddSquare(tess, 0, null);
+            tess.Tessellate();
+
+            Assert.That(tess.VertexCount, Is.LessThan(bigVertexCount));
+            Assert.That(tess.Vertices.Length, Is.EqualTo(capacity), "buffer should have been recycled, not regrown");
+            for (int i = tess.VertexCount; i < capacity; i++)
+            {
+                Assert.That(tess.Vertices[i].Data, Is.Null, "stale data at slot " + i);
+            }
+        }
+
         public TestData ParseTestData(WindingRule winding, int elementSize, Stream resourceStream)
         {
             var lines = new List<string>();

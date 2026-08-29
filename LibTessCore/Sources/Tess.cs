@@ -178,12 +178,43 @@ public partial class Tess
     public bool NoEmptyPolygons = false;
 
     /// <summary>
+    /// If true, <see cref="Tessellate"/> keeps the <see cref="Elements"/> and
+    /// <see cref="Vertices"/> arrays between calls and only allocates when a
+    /// result needs more room than the last one. On a reused instance this
+    /// removes most of what is left of the per-call allocation, because those
+    /// two arrays are the bulk of it.
+    ///
+    /// In exchange the arrays are no longer sized to the result: read exactly
+    /// <see cref="ElementCount"/> and <see cref="VertexCount"/> entries and
+    /// ignore the tail, and copy anything you still need before tessellating
+    /// again, because the next call overwrites both arrays in place.
+    ///
+    /// Off by default, so callers that hold on to the returned arrays keep
+    /// getting a fresh one every time.
+    /// </summary>
+    public bool ReuseOutputBuffers = false;
+
+    // How many entries of _vertices the previous run filled, so the tail can be
+    // cleared when a smaller result follows a larger one. Without this, stale
+    // ContourVertex.Data references past VertexCount would pin user objects for
+    // as long as the tessellator lives.
+    private int _verticesFilled;
+
+    // Whether the previous run actually wrote a non-null payload. Contours
+    // carrying no user data are the common case, and there is nothing to pin
+    // then, so the tail clear is skipped entirely rather than memsetting the
+    // high-water mark on every smaller result that follows.
+    private bool _verticesHadData;
+
+    /// <summary>
     /// Normal of the tessellated mesh. The normal is the main axis of sweep that has been used.
     /// </summary>
     public Vec3 Normal => _normal;
 
     /// <summary>
-    /// Vertices of the tessellated mesh.
+    /// Vertices of the tessellated mesh. Only the first <see cref="VertexCount"/>
+    /// entries are meaningful; the array is longer than that when
+    /// <see cref="ReuseOutputBuffers"/> is set.
     /// </summary>
     public ContourVertex[] Vertices => _vertices;
     /// <summary>
@@ -193,6 +224,8 @@ public partial class Tess
 
     /// <summary>
     /// Indices of the tessellated mesh. See <see cref="ElementType"/> for details on data layout.
+    /// Only the first <see cref="ElementCount"/> elements are meaningful; the array is
+    /// longer than that when <see cref="ReuseOutputBuffers"/> is set.
     /// </summary>
     public int[] Elements => _elements;
     /// <summary>
@@ -530,6 +563,40 @@ public partial class Tess
         return m.F(m.Rface(edge))._n;
     }
 
+    /// <summary>
+    /// Sizes the two output arrays for a result of the given shape. With
+    /// <see cref="ReuseOutputBuffers"/> set, an array that is already big enough
+    /// is kept; every slot below the new counts is overwritten by the caller, and
+    /// any vertex slots the previous, larger run filled are cleared so their user
+    /// data references do not outlive the result.
+    /// </summary>
+    private void EnsureOutputBuffers(int elementCapacity, int vertexCount)
+    {
+        if (!ReuseOutputBuffers)
+        {
+            _elements = new int[elementCapacity];
+            _vertices = new ContourVertex[vertexCount];
+            _verticesFilled = vertexCount;
+            _verticesHadData = false;
+            return;
+        }
+
+        if (_elements == null || _elements.Length < elementCapacity)
+        {
+            _elements = new int[elementCapacity];
+        }
+        if (_vertices == null || _vertices.Length < vertexCount)
+        {
+            _vertices = new ContourVertex[vertexCount];
+        }
+        else if (_verticesHadData && _verticesFilled > vertexCount)
+        {
+            Array.Clear(_vertices, vertexCount, _verticesFilled - vertexCount);
+        }
+        _verticesFilled = vertexCount;
+        _verticesHadData = false;
+    }
+
     private void OutputPolymesh(ElementType elementType, int polySize)
     {
         var m = _mesh;
@@ -595,10 +662,8 @@ public partial class Tess
         if (elementType == ElementType.ConnectedPolygons)
             maxFaceCount *= 2;
 
-        _elements = new int[maxFaceCount * polySize];
-
         _vertexCount = maxVertexCount;
-        _vertices = new ContourVertex[_vertexCount];
+        EnsureOutputBuffers(maxFaceCount * polySize, _vertexCount);
 
         // Output vertices.
         for (v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
@@ -607,8 +672,10 @@ public partial class Tess
             {
                 // Store coordinate
                 int n = m.V(v)._n;
+                var data = m._vertData[v];
                 _vertices[n].Position = m.V(v)._coords;
-                _vertices[n].Data = m._vertData[v];
+                _vertices[n].Data = data;
+                _verticesHadData |= data != null;
             }
         }
 
@@ -681,8 +748,7 @@ public partial class Tess
             ++_elementCount;
         }
 
-        _elements = new int[_elementCount * 2];
-        _vertices = new ContourVertex[_vertexCount];
+        EnsureOutputBuffers(_elementCount * 2, _vertexCount);
 
         int vertIndex = 0;
         int elementIndex = 0;
@@ -696,8 +762,11 @@ public partial class Tess
             vertCount = 0;
             start = edge = m.F(f)._anEdge;
             do {
-                _vertices[vertIndex].Position = m.V(m.Org(edge))._coords;
-                _vertices[vertIndex].Data = m._vertData[m.Org(edge)];
+                int org = m.Org(edge);
+                var data = m._vertData[org];
+                _vertices[vertIndex].Position = m.V(org)._coords;
+                _vertices[vertIndex].Data = data;
+                _verticesHadData |= data != null;
                 ++vertIndex;
                 ++vertCount;
                 edge = m.Lnext(edge);
@@ -881,8 +950,13 @@ public partial class Tess
         CombineCallback combineCallback = null, Vec3 normal = new Vec3())
     {
         _normal = normal;
-        _vertices = null;
-        _elements = null;
+        if (!ReuseOutputBuffers)
+        {
+            _vertices = null;
+            _elements = null;
+        }
+        _vertexCount = 0;
+        _elementCount = 0;
 
         _windingRule = windingRule;
         _combineCallback = combineCallback;

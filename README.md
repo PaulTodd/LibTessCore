@@ -78,6 +78,29 @@ for (int i = 0; i < tess.ElementCount; i++)
 With `ElementType.BoundaryContours`, `Tess.Elements` instead holds `[startVertexIndex, vertexCount]`
 pairs indexing into `Tess.Vertices`.
 
+### Reusing the output buffers
+
+A reused `Tess` recycles all of its internal storage, but `Tessellate` still allocates a fresh
+`Elements` and `Vertices` array for every result. Those two arrays are effectively all that is
+left of the per-call allocation, so opting into recycling them as well takes a warmed-up
+instance to zero steady-state allocation:
+
+```csharp
+var tess = new Tess { ReuseOutputBuffers = true };
+```
+
+The flag is off by default. With it on, the arrays are kept between calls and only reallocated
+when a result needs more room than the last one, which means two things for the calling code:
+
+* **The arrays are no longer sized to the result.** Read exactly `ElementCount` and `VertexCount`
+  entries and ignore the tail. The example above is already written this way and needs no change;
+  code that reaches for `Vertices.Length`, `Elements.Length`, or `foreach` over either array does.
+* **The next `Tessellate` overwrites both arrays in place.** Copy anything you still need first —
+  `tess.Vertices.AsSpan(0, tess.VertexCount).ToArray()` — rather than holding the reference.
+
+Vertex slots past `VertexCount` are cleared when a smaller result follows a larger one, so a
+`ContourVertex.Data` payload from an earlier run is never left pinned by the tessellator.
+
 ## Benchmarks
 
 `Bench\run-bench.cmd` builds and runs an interleaved three-way comparison — LibTessCore, the
@@ -89,8 +112,9 @@ own machine for real numbers):
 
 | Library | Time/pass | Allocations/pass |
 |---|---|---|
-| LibTessCore, reused instance | ~180 ms | 1.5 MB |
-| LibTessCore, new instance per shape | ~200 ms | 37 MB |
+| LibTessCore, reused instance + `ReuseOutputBuffers` | ~160 ms | 0 MB |
+| LibTessCore, reused instance | ~160 ms | 1.5 MB |
+| LibTessCore, new instance per shape | ~180 ms | 37 MB |
 | LibTessDotNet 1.1.15, new instance | ~245 ms | 44 MB |
 | LibTessDotNet 1.1.15, reused instance | ~380 ms | 1.5 MB |
 

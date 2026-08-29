@@ -498,11 +498,11 @@ public partial class Tess
 
         if (_combineCallback != null)
         {
-            m._vertData[isect] = _combineCallback(
+            m.SetData(isect, _combineCallback(
                 m.V(isect)._coords,
-                new object?[] { m._vertData[orgUp], m._vertData[dstUp], m._vertData[orgLo], m._vertData[dstLo] },
+                new object?[] { m.GetData(orgUp), m.GetData(dstUp), m.GetData(orgLo), m.GetData(dstLo) },
                 new Real[] { w0, w1, w2, w3 }
-            );
+            ));
         }
     }
 

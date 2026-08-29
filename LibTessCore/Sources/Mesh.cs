@@ -112,9 +112,15 @@ internal sealed class Mesh
     // high-water storage back to nothing.
     internal VertexRec[] _verts = Array.Empty<VertexRec>();
     internal StRec[] _st = Array.Empty<StRec>();
-    internal object?[] _vertData = Array.Empty<object>();
     internal FaceRec[] _faces = Array.Empty<FaceRec>();
     internal EdgeRec[] _edges = Array.Empty<EdgeRec>();
+
+    // Vertex payloads are pay-for-play: most inputs carry no per-vertex data,
+    // and for them this array is never allocated, never written and never
+    // cleared. It materializes on the first non-null store and from then on
+    // grows in lockstep with _verts.
+    internal object?[] _vertData = Array.Empty<object?>();
+    private bool _hasVertData;
 
     private int _vertCount, _faceCount, _edgeCount;
     private int _vertFree = Nil, _faceFree = Nil, _edgeFree = Nil;
@@ -162,6 +168,32 @@ internal sealed class Mesh
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Rnext(int e) => _edges[e ^ 1]._Lnext ^ 1;
 
+    /// <summary>Reads a vertex payload; null when no payload was ever stored.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public object? GetData(int v) => _hasVertData ? _vertData[v] : null;
+
+    /// <summary>
+    /// Stores a vertex payload. Null stores cost nothing until a non-null
+    /// payload has materialized the array.
+    /// </summary>
+    public void SetData(int v, object? value)
+    {
+        if (value == null)
+        {
+            if (_hasVertData)
+            {
+                _vertData[v] = null;
+            }
+            return;
+        }
+        if (_vertData.Length < _verts.Length)
+        {
+            Array.Resize(ref _vertData, _verts.Length);
+        }
+        _vertData[v] = value;
+        _hasVertData = true;
+    }
+
     public void AddWinding(int eDst, int eSrc)
     {
         _edges[eDst]._winding += _edges[eSrc]._winding;
@@ -184,7 +216,10 @@ internal sealed class Mesh
                 int newSize = checked(Math.Max(64, _verts.Length * 2));
                 Array.Resize(ref _verts, newSize);
                 Array.Resize(ref _st, newSize);
-                Array.Resize(ref _vertData, newSize);
+                if (_hasVertData)
+                {
+                    Array.Resize(ref _vertData, newSize);
+                }
             }
             v = _vertCount++;
         }
@@ -195,7 +230,10 @@ internal sealed class Mesh
 
     private void FreeVertex(int v)
     {
-        _vertData[v] = null;
+        if (_hasVertData)
+        {
+            _vertData[v] = null;
+        }
         _verts[v]._next = _vertFree;
         _vertFree = v;
     }
@@ -254,6 +292,52 @@ internal sealed class Mesh
         _edgeFree = e;
     }
 
+    static int GrownSize(int current, int needed, int floor)
+    {
+        int size = Math.Max(floor, current);
+        while (size < needed)
+        {
+            size = checked(size * 2);
+        }
+        return size;
+    }
+
+    /// <summary>
+    /// Reserves room for one incoming contour of the given vertex count — one
+    /// vertex record and one half-edge pair per input vertex, plus slack for
+    /// the list heads and sweep sentinels. One resize up front replaces the
+    /// doubling ladder the append loop would otherwise climb; the growth
+    /// progression (and therefore every allocation index) is unchanged.
+    /// </summary>
+    public void EnsureContourCapacity(int contourVertexCount)
+    {
+        if (contourVertexCount <= 0)
+        {
+            return;
+        }
+        int vertsNeeded = checked(_vertCount + contourVertexCount + 8);
+        if (vertsNeeded > _verts.Length)
+        {
+            int newSize = GrownSize(_verts.Length, vertsNeeded, 64);
+            Array.Resize(ref _verts, newSize);
+            Array.Resize(ref _st, newSize);
+            if (_hasVertData)
+            {
+                Array.Resize(ref _vertData, newSize);
+            }
+        }
+        int facesNeeded = checked(_faceCount + contourVertexCount + 8);
+        if (facesNeeded > _faces.Length)
+        {
+            Array.Resize(ref _faces, GrownSize(_faces.Length, facesNeeded, 64));
+        }
+        int edgesNeeded = checked(_edgeCount + 2 * contourVertexCount + 8);
+        if (edgesNeeded > _edges.Length)
+        {
+            Array.Resize(ref _edges, GrownSize(_edges.Length, edgesNeeded, 128));
+        }
+    }
+
     /// <summary>
     /// Allocates a free-floating vertex slot that is not linked into the
     /// global vertex list (used for candidate intersection points).
@@ -309,7 +393,11 @@ internal sealed class Mesh
     /// </summary>
     public void ClearData()
     {
-        Array.Clear(_vertData, 0, _vertCount);
+        if (_hasVertData)
+        {
+            Array.Clear(_vertData, 0, Math.Min(_vertCount, _vertData.Length));
+            _hasVertData = false;
+        }
     }
 
     /// <summary>
@@ -320,7 +408,11 @@ internal sealed class Mesh
     /// </summary>
     public void Discard()
     {
-        Array.Clear(_vertData);
+        if (_vertData.Length != 0)
+        {
+            Array.Clear(_vertData);
+        }
+        _hasVertData = false;
         _vertCount = 0;
         _faceCount = 0;
         _edgeCount = 0;
@@ -340,6 +432,7 @@ internal sealed class Mesh
         _vertData = Array.Empty<object?>();
         _faces = Array.Empty<FaceRec>();
         _edges = Array.Empty<EdgeRec>();
+        _hasVertData = false;
     }
 
     // ---- primitive topology (was MeshUtils) ------------------------------
@@ -845,6 +938,15 @@ internal sealed class Mesh
 
     public void MergeConvexFaces(int maxVertsPerFace)
     {
+        // Count every face's vertices once up front, carried in the _n slot
+        // (free until OutputPolymesh assigns ids later). The original called
+        // FaceVertsCount for both faces at every candidate edge, walking each
+        // face loop again and again — quadratic in the merged face size.
+        for (int f = _faces[FHead]._next; f != FHead; f = _faces[f]._next)
+        {
+            _faces[f]._n = FaceVertsCount(f);
+        }
+
         for (int f = _faces[FHead]._next; f != FHead; f = _faces[f]._next)
         {
             // Skip faces which are outside the result
@@ -865,8 +967,8 @@ internal sealed class Mesh
                 {
                     // Try to merge the neighbour faces if the resulting polygons
                     // does not exceed maximum number of vertices.
-                    int curNv = FaceVertsCount(f);
-                    int symNv = FaceVertsCount(Lface(eSym));
+                    int curNv = _faces[f]._n;
+                    int symNv = _faces[Lface(eSym)]._n;
                     if ((curNv + symNv - 2) <= maxVertsPerFace)
                     {
                         // Merge if the resulting poly is convex.
@@ -875,6 +977,9 @@ internal sealed class Mesh
                         {
                             eNext = _edges[eSym]._Lnext;
                             Delete(eSym);
+                            // f absorbed the neighbour (Delete removes the
+                            // shared edge pair, keeping eCur's right face).
+                            _faces[f]._n = curNv + symNv - 2;
                             eCur = Nil;
                         }
                     }

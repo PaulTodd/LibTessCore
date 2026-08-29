@@ -355,6 +355,10 @@ public partial class Tess
                 m.ST(v)._t = -m.ST(v)._t;
             }
             Vec3.Neg(ref _tUnit);
+
+            // The t bounds were collected during projection; negating every t
+            // mirrors them exactly.
+            (_bminY, _bmaxY) = (-_bmaxY, -_bminY);
         }
     }
 
@@ -381,35 +385,47 @@ public partial class Tess
         _tUnit[(i + 1) % 3] = norm[i] > 0.0f ? -SUnitY : SUnitY;
         _tUnit[(i + 2) % 3] = norm[i] > 0.0f ? SUnitX : -SUnitX;
 
-        // Project the vertices onto the sweep plane
+        // Project the vertices onto the sweep plane, collecting the ST bounds
+        // in the same walk (CheckOrientation fixes the t bounds up if it flips).
+        bool first = true;
         for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
         {
-            Vec3.Dot(ref m.V(v)._coords, ref _sUnit, out m.ST(v)._s);
-            Vec3.Dot(ref m.V(v)._coords, ref _tUnit, out m.ST(v)._t);
+            ref var st = ref m.ST(v);
+            Vec3.Dot(ref m.V(v)._coords, ref _sUnit, out st._s);
+            Vec3.Dot(ref m.V(v)._coords, ref _tUnit, out st._t);
+            if (first)
+            {
+                _bminX = _bmaxX = st._s;
+                _bminY = _bmaxY = st._t;
+                first = false;
+            }
+            else
+            {
+                if (st._s < _bminX) _bminX = st._s;
+                if (st._s > _bmaxX) _bmaxX = st._s;
+                if (st._t < _bminY) _bminY = st._t;
+                if (st._t > _bmaxY) _bmaxY = st._t;
+            }
+        }
+        if (first)
+        {
+            // No vertices at all (only degenerate contours were added).
+            _bminX = _bmaxX = _bminY = _bmaxY = 0;
         }
         if (computedNormal)
         {
             CheckOrientation();
         }
 
-        // Compute ST bounds.
-        bool first = true;
-        for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
+        // Every projected coordinate must lie strictly inside the sentinel
+        // envelope, or the sweep dictionary's ordering breaks down silently.
+        // A NaN bound fails these comparisons and is rejected the same way.
+        if (!(_bminX > -SentinelCoord && _bmaxX < SentinelCoord
+            && _bminY > -SentinelCoord && _bmaxY < SentinelCoord))
         {
-            ref var vr = ref m.ST(v);
-            if (first)
-            {
-                _bminX = _bmaxX = vr._s;
-                _bminY = _bmaxY = vr._t;
-                first = false;
-            }
-            else
-            {
-                if (vr._s < _bminX) _bminX = vr._s;
-                if (vr._s > _bmaxX) _bmaxX = vr._s;
-                if (vr._t < _bminY) _bminY = vr._t;
-                if (vr._t > _bmaxY) _bmaxY = vr._t;
-            }
+            throw new NotSupportedException(
+                $"Projected coordinates span [{_bminX}..{_bmaxX}] x [{_bminY}..{_bmaxY}], which reaches the " +
+                $"sentinel envelope (+/-{SentinelCoord}). Scale the input down or raise SentinelCoord.");
         }
     }
 
@@ -594,7 +610,10 @@ public partial class Tess
     {
         if (!ReuseOutputBuffers)
         {
-            _elements = elementCapacity == 0 ? Array.Empty<int>() : new int[elementCapacity];
+            // Every slot of _elements up to elementCapacity is written before
+            // it can be read (unused polygon slots get Undef), so skip the
+            // zero-fill; _vertices holds references and stays zero-initialized.
+            _elements = elementCapacity == 0 ? Array.Empty<int>() : GC.AllocateUninitializedArray<int>(elementCapacity);
             _vertices = vertexCount == 0 ? Array.Empty<ContourVertex>() : new ContourVertex[vertexCount];
             _verticesFilled = vertexCount;
             _verticesHadData = false;
@@ -603,7 +622,7 @@ public partial class Tess
 
         if (_elements.Length < elementCapacity)
         {
-            _elements = new int[elementCapacity];
+            _elements = GC.AllocateUninitializedArray<int>(elementCapacity);
         }
         if (_vertices.Length < vertexCount)
         {
@@ -703,7 +722,7 @@ public partial class Tess
             {
                 // Store coordinate
                 int n = m.V(v)._n;
-                var data = m._vertData[v];
+                var data = m.GetData(v);
                 _vertices[n].Position = m.V(v)._coords;
                 _vertices[n].Data = data;
                 _verticesHadData |= data != null;
@@ -794,7 +813,7 @@ public partial class Tess
             start = edge = m.F(f)._anEdge;
             do {
                 int org = m.Org(edge);
-                var data = m._vertData[org];
+                var data = m.GetData(org);
                 _vertices[vertIndex].Position = m.V(org)._coords;
                 _vertices[vertIndex].Data = data;
                 _verticesHadData |= data != null;
@@ -972,6 +991,7 @@ public partial class Tess
         ValidateContour(vertices);
         bool reverse = ContourSetup(
             forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
+        _mesh.EnsureContourCapacity(vertices.Length);
 
         int e = Mesh.Nil;
         for (int i = 0; i < vertices.Length; ++i)
@@ -1026,7 +1046,7 @@ public partial class Tess
         // The new vertex is now e._Org.
         int org = m.Org(e);
         m.V(org)._coords = vertex.Position;
-        m._vertData[org] = vertex.Data;
+        m.SetData(org, vertex.Data);
 
         // The winding of an edge says how the winding number changes as we
         // cross from the edge's right face to its left face.  We add the
@@ -1060,6 +1080,7 @@ public partial class Tess
         ValidateContour(vertices);
         bool reverse = ContourSetup(
             forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
+        _mesh.EnsureContourCapacity(vertices.Length);
 
         int e = Mesh.Nil;
         for (int i = 0; i < vertices.Length; ++i)
@@ -1081,6 +1102,7 @@ public partial class Tess
         ValidateContour(vertices);
         bool reverse = ContourSetup(
             forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
+        _mesh.EnsureContourCapacity(vertices.Count);
 
         int e = Mesh.Nil;
         for (int i = 0; i < vertices.Count; ++i)

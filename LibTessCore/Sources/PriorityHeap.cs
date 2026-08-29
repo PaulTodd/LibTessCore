@@ -104,7 +104,17 @@ internal sealed class PriorityHeap
         hCurr = _nodes[curr];
         while (true)
         {
+            // The child existence check comes first, so _nodes is never read
+            // past _size and the arrays only need _max+1 slots. (The original
+            // read _nodes[child] before checking, which forced the heap to
+            // keep twice the required capacity just to make that read legal.)
             child = curr << 1;
+            if (child > _size)
+            {
+                _nodes[curr] = hCurr;
+                _handles[hCurr]._node = curr;
+                break;
+            }
             if (child < _size && Geom.VertLeq(in st[_handles[_nodes[child + 1]]._key], in st[_handles[_nodes[child]]._key]))
             {
                 ++child;
@@ -113,7 +123,7 @@ internal sealed class PriorityHeap
             Debug.Assert(child <= _max);
 
             hChild = _nodes[child];
-            if (child > _size || Geom.VertLeq(in st[_handles[hCurr]._key], in st[_handles[hChild]._key]))
+            if (Geom.VertLeq(in st[_handles[hCurr]._key], in st[_handles[hChild]._key]))
             {
                 _nodes[curr] = hCurr;
                 _handles[hCurr]._node = curr;
@@ -161,7 +171,7 @@ internal sealed class PriorityHeap
     public int Insert(int value)
     {
         int curr = ++_size;
-        if ((curr * 2) > _max)
+        if (curr > _max)
         {
             _max = checked(_max * 2);
             Array.Resize(ref _nodes, _max + 1);

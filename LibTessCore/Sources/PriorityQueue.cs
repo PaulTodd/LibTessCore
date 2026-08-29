@@ -102,19 +102,17 @@ internal sealed class PriorityQueue
         internal int p, r;
     }
 
-    // Explicit quicksort stack, kept alive between tessellations. The loop
-    // always continues on the smaller partition and pushes the larger, so each
-    // pushed range is at most half the previous one and the depth stays
-    // logarithmic; 64 slots cover any input this will ever see, and the resize
-    // guard is there so a pathological case degrades rather than corrupts.
-    private StackItem[] _sortStack = new StackItem[64];
-
     static void Swap(ref int a, ref int b) => (a, b) = (b, a);
 
     public void Init()
     {
         var st = _mesh._st;
-        var stack = _sortStack;
+        // Explicit quicksort stack. The loop always continues into the smaller
+        // partition and pushes the larger, so the ranges on the stack at least
+        // halve going up: depth is bounded by log2(n) + 1 <= 32 for any int
+        // range, and 64 stack slots therefore always suffice. Lives on the
+        // machine stack; the growth below is an unreachable safety net.
+        Span<StackItem> stack = stackalloc StackItem[64];
         int sp = 0;
         int p, r, i, j, piv;
         uint seed = 2016473283;
@@ -154,8 +152,9 @@ internal sealed class PriorityQueue
                 Swap(ref _order[i], ref _order[j]);
                 if (sp == stack.Length)
                 {
-                    Array.Resize(ref _sortStack, sp * 2);
-                    stack = _sortStack;
+                    var bigger = new StackItem[checked(stack.Length * 2)];
+                    stack.CopyTo(bigger);
+                    stack = bigger;
                 }
                 if (i - p < r - j)
                 {
@@ -200,14 +199,17 @@ internal sealed class PriorityQueue
             return _heap.Insert(value);
         }
 
+        // Grow only when the array is actually full, so a queue sized to its
+        // input never resizes at all.
         int curr = _size;
-        if (++_size >= _max)
+        if (curr == _max)
         {
             _max = checked(_max * 2);
             Array.Resize(ref _keys, _max);
         }
 
         _keys[curr] = value;
+        _size = curr + 1;
         return -(curr + 1);
     }
 

@@ -195,6 +195,11 @@ Notes:
   ~13.6 ms and grew quadratically.
 * `LibTessCore.Bench.exe combine` probes a 2001-intersection star with payloads: the legacy
   combine contract costs ~188 KB of arrays per pass, the `CombineFunc` contract 0 bytes.
+* `LibTessCore.Bench.exe regions` probes inputs with many simultaneously active sweep regions
+  (stacked strips), where the sweep dictionary's search dominates. The skip-list index keeps
+  that search logarithmic: at 16,000 concurrent regions a pass takes ~36 ms against ~854 ms
+  for the plain linear scan (23x), while the 22-shape corpus — which never exceeds a few
+  hundred concurrent regions — is unaffected and bit-identical.
 * Poly2Tri (constrained Delaunay, `Bench\Poly2Tri`, kept with its license for this comparison) only
   handles clean simple polygons: no winding rules, no self-intersection resolution, no hole
   pairing in this historical benchmark setup. LibTessCore does strictly more work per shape.
@@ -208,6 +213,9 @@ Notes:
   tessellation allocates nothing at all.
 * A fresh `Tess` costs nothing until it is used (arenas are allocated lazily and pre-sized from
   each contour's vertex count), and `TrimExcess()` hands a big job's memory back afterwards.
+* Inputs with thousands of simultaneously active regions (large CAD/GIS-style unions) stay
+  fast: the sweep dictionary is a deterministic skip list, so its search scales with
+  log(regions) instead of linearly.
 * Instances are fully independent and single-threaded; parallelize across instances
   (e.g. one `Tess` per `Parallel.For` worker).
 

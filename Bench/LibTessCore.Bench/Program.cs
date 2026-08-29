@@ -77,6 +77,40 @@ else
             Measure("func", t => { t.AddContour(star); t.Tessellate(func); });
             break;
         }
+        case "regions":
+        {
+            // Region-count scaling probe: N stacked horizontal strips with
+            // staggered left edges keep ~N regions in the sweep dictionary at
+            // once, and each strip costs one Dict.Find over all of them --
+            // O(N^2) comparator work for the linear scan, O(N log N) for an
+            // indexed one. The corpus never exceeds a few hundred concurrent
+            // regions; this is where a large CAD/GIS-scale input lives.
+            foreach (int n in new[] { 1000, 4000, 16000 })
+            {
+                var tess = new LibTessCore.Tess { ReuseOutputBuffers = true };
+                void Pass()
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        float x0 = i * 0.0001f, y0 = i * 2;
+                        tess.AddContour(new[]
+                        {
+                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(x0, y0, 0)),
+                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(1000 + x0, y0, 0)),
+                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(1000 + x0, y0 + 1, 0)),
+                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(x0, y0 + 1, 0)),
+                        });
+                    }
+                    tess.Tessellate();
+                }
+                Pass(); // warm
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (int r = 0; r < reps; r++) Pass();
+                sw.Stop();
+                System.Console.WriteLine($"regions n={n,6}: {sw.Elapsed.TotalMilliseconds / reps,10:F2} ms/pass  tris={tess.ElementCount}");
+            }
+            break;
+        }
         case "merge":
         {
             // Merge-cost probe: a large convex fan is the worst case for
@@ -114,6 +148,6 @@ else
                 else if (leg2 == "nuget") NugetRunner.Run("fresh", reps);
             }
             break;
-        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | profile | merge | combine | seq | all"); break;
+        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | profile | merge | combine | regions | seq | all"); break;
     }
 }

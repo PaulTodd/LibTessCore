@@ -1,0 +1,25 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="DebugDouble" />
+    <BuildType Name="Release" />
+    <BuildType Name="ReleaseDouble" />
+  </Configurations>
+  <Folder Name="/Misc/">
+    <File Path="LICENSE.txt" />
+    <File Path="README.md" />
+  </Folder>
+  <Project Path="Bench/LibTessCore.Bench/LibTessCore.Bench.csproj">
+    <BuildType Solution="DebugDouble|*" Project="Debug" />
+    <BuildType Solution="ReleaseDouble|*" Project="Release" />
+    <Build Solution="DebugDouble|*" Project="false" />
+    <Build Solution="ReleaseDouble|*" Project="false" />
+  </Project>
+  <Project Path="LibTessCore.Tests/LibTessCore.Tests.csproj">
+    <BuildType Solution="DebugDouble|*" Project="Debug" />
+    <BuildType Solution="ReleaseDouble|*" Project="Release" />
+    <Build Solution="DebugDouble|*" Project="false" />
+    <Build Solution="ReleaseDouble|*" Project="false" />
+  </Project>
+  <Project Path="LibTessCore/LibTessCore.csproj" />
+</Solution>

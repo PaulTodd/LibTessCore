@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>LibTessCore</RootNamespace>
+    <AssemblyName>LibTessCore</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <Configurations>Debug;Release;ReleaseDouble;DebugDouble</Configurations>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'Debug' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'DebugDouble' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <DefineConstants>TRACE;DEBUG;DOUBLE</DefineConstants>
+    <RootNamespace>LibTessCore.Double</RootNamespace>
+    <AssemblyName>LibTessCore.Double</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'ReleaseDouble' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <DefineConstants>TRACE;DOUBLE</DefineConstants>
+    <RootNamespace>LibTessCore.Double</RootNamespace>
+    <AssemblyName>LibTessCore.Double</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Sources\GlobalUsings.cs" />
+    <Compile Include="Sources\Dict.cs" />
+    <Compile Include="Sources\Geom.cs" />
+    <Compile Include="Sources\Mesh.cs" />
+    <Compile Include="Sources\Vec3.cs" />
+    <Compile Include="Sources\PriorityHeap.cs" />
+    <Compile Include="Sources\PriorityQueue.cs" />
+    <Compile Include="Sources\Sweep.cs" />
+    <Compile Include="Sources\Tess.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+  </ItemGroup>
+</Project>

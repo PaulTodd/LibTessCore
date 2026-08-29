@@ -1,0 +1,937 @@
+﻿/*
+** SGI FREE SOFTWARE LICENSE B (Version 2.0, Sept. 18, 2008)
+** Copyright (C) 2011 Silicon Graphics, Inc.
+** All Rights Reserved.
+**
+** Permission is hereby granted, free of charge, to any person obtaining a copy
+** of this software and associated documentation files (the "Software"), to deal
+** in the Software without restriction, including without limitation the rights
+** to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+** of the Software, and to permit persons to whom the Software is furnished to do so,
+** subject to the following conditions:
+**
+** The above copyright notice including the dates of first publication and either this
+** permission notice or a reference to http://oss.sgi.com/projects/FreeB/ shall be
+** included in all copies or substantial portions of the Software.
+**
+** THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+** INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+** PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL SILICON GRAPHICS, INC.
+** BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+** TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+** OR OTHER DEALINGS IN THE SOFTWARE.
+**
+** Except as contained in this notice, the name of Silicon Graphics, Inc. shall not
+** be used in advertising or otherwise to promote the sale, use or other dealings in
+** this Software without prior written authorization from Silicon Graphics, Inc.
+*/
+/*
+** Original Author: Eric Veach, July 1994.
+** libtess2: Mikko Mononen, http://code.google.com/p/libtess2/.
+** LibTessDotNet: Remi Gillig, https://github.com/speps/LibTessDotNet
+*/
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+#if DOUBLE
+namespace LibTessCore.Double;
+#else
+namespace LibTessCore;
+#endif
+
+/// <summary>
+/// The winding rule determines how the different contours are combined together.
+/// See OpenGL Programming Guide (section "Winding Numbers and Winding Rules") for description of the winding rules.
+/// http://www.glprogramming.com/red/chapter11.html
+/// </summary>
+public enum WindingRule
+{
+    EvenOdd,
+    NonZero,
+    Positive,
+    Negative,
+    AbsGeqTwo
+}
+
+/// <summary>
+/// The element type determines the contents of <see cref="Tess.Elements"/>.
+/// </summary>
+public enum ElementType
+{
+    /// <summary>
+    /// Each element in <see cref="Tess.Elements"/> is a polygon defined as 'polySize' number of vertex indices.
+    /// If a polygon has less than 'polySize' vertices, the remaining indices are stored as <see cref="Tess.Undef"/>.
+    /// </summary>
+    Polygons,
+    /// <summary>
+    /// Each element in <see cref="Tess.Elements"/> is polygon defined as 'polySize' number of vertex indices,
+    /// followed by 'polySize' indices to neighbour polygons, that is each element is 'polySize' * 2 indices.
+    /// If a polygon has less than 'polySize' vertices, the remaining indices are stored as <see cref="Tess.Undef"/>.
+    /// If a polygon edge is a boundary, that is, not connected to another polygon, the neighbour index is <see cref="Tess.Undef"/>.
+    /// </summary>
+    ConnectedPolygons,
+    /// <summary>
+    /// Each element in <see cref="Tess.Elements"/> is [base index, count] pair defining a range of vertices for a contour.
+    /// The first value is index to first vertex in contour and the second value is number of vertices in the contour.
+    /// </summary>
+    BoundaryContours
+}
+
+public enum ContourOrientation
+{
+    Original,
+    Clockwise,
+    CounterClockwise
+}
+
+public struct ContourVertex
+{
+    public Vec3 Position;
+    public object Data;
+
+    public ContourVertex(Vec3 position, object data = null)
+    {
+        Position = position;
+        Data = data;
+    }
+
+    public override readonly string ToString() => $"{Position}, {Data}";
+}
+
+public delegate object CombineCallback(Vec3 position, object[] data, Real[] weights);
+
+/// <summary>
+/// Tessellator, the main class to use.
+///
+/// The mesh is stored as index-based struct arenas owned by the instance, so
+/// tessellating allocates almost nothing after warm-up and reusing one Tess
+/// for many polygons recycles all internal storage.
+///
+/// Thread safety: a Tess instance is single-threaded, but instances are fully
+/// independent of each other. To tessellate many polygons in parallel, create
+/// one Tess per thread (e.g. inside a Parallel.For body).
+/// </summary>
+/// <example>
+/// // See the Example section of README.md for a full example.
+///
+/// // Create a new Tess instance:
+/// var tess = new Tess();
+///
+/// // Add a contour:
+/// tess.AddContour(contour);
+///
+/// // Tessellate!
+/// tess.Tessellate();
+///
+/// // Use the tessellated mesh:
+/// Vec3 v0 = tess.Vertices[tess.Elements[0]].Position;
+/// Vec3 v1 = tess.Vertices[tess.Elements[1]].Position;
+/// Vec3 v2 = tess.Vertices[tess.Elements[2]].Position;
+/// Console.WriteLine("Triangle: ({0}) ({1}) ({2})", v0, v1, v2);
+/// </example>
+public partial class Tess
+{
+    private readonly Mesh _mesh = new Mesh();
+    private bool _meshInitialized;
+    private Vec3 _normal;
+    private Vec3 _sUnit;
+    private Vec3 _tUnit;
+
+    private Real _bminX, _bminY, _bmaxX, _bmaxY;
+
+    private WindingRule _windingRule;
+
+    private Dict _dict;
+    private PriorityQueue _pq;
+    private int _event = Mesh.Nil;
+
+    private CombineCallback _combineCallback;
+
+    // Reserved arena slot used as the search key in ConnectLeftVertex;
+    // never enters the dictionary and is never freed.
+    private int _scratchRegion = Mesh.Nil;
+
+    private ContourVertex[] _vertices;
+    private int _vertexCount;
+    private int[] _elements;
+    private int _elementCount;
+
+    /// <summary>
+    /// The value used to fill indices of incomplete polygons
+    /// and to mark boundary edges in <see cref="ElementType.ConnectedPolygons"/> mode.
+    /// </summary>
+    public const int Undef = ~0;
+
+    public Real SUnitX = 1;
+    public Real SUnitY = 0;
+#if DOUBLE
+    public Real SentinelCoord = 4e150;
+#else
+    public Real SentinelCoord = 4e30f;
+#endif
+
+    /// <summary>
+    /// If true, will remove empty (zero area) polygons.
+    /// </summary>
+    public bool NoEmptyPolygons = false;
+
+    /// <summary>
+    /// Normal of the tessellated mesh. The normal is the main axis of sweep that has been used.
+    /// </summary>
+    public Vec3 Normal => _normal;
+
+    /// <summary>
+    /// Vertices of the tessellated mesh.
+    /// </summary>
+    public ContourVertex[] Vertices => _vertices;
+    /// <summary>
+    /// Number of vertices in the tessellated mesh.
+    /// </summary>
+    public int VertexCount => _vertexCount;
+
+    /// <summary>
+    /// Indices of the tessellated mesh. See <see cref="ElementType"/> for details on data layout.
+    /// </summary>
+    public int[] Elements => _elements;
+    /// <summary>
+    /// Number of elements in the tessellated mesh.
+    /// </summary>
+    public int ElementCount => _elementCount;
+
+    public Tess()
+    {
+        _normal = Vec3.Zero;
+        _bminX = _bminY = _bmaxX = _bmaxY = 0;
+
+        _windingRule = WindingRule.EvenOdd;
+
+        _vertices = null;
+        _vertexCount = 0;
+        _elements = null;
+        _elementCount = 0;
+    }
+
+    private void ComputeNormal(ref Vec3 norm)
+    {
+        var m = _mesh;
+        int v = m.V(Mesh.VHead)._next;
+
+        // Per-axis extremes tracked in locals (vertex handles, not copies).
+        Real minX = m.V(v)._coords.X, minY = m.V(v)._coords.Y, minZ = m.V(v)._coords.Z;
+        int minVertX = v, minVertY = v, minVertZ = v;
+        Real maxX = m.V(v)._coords.X, maxY = m.V(v)._coords.Y, maxZ = m.V(v)._coords.Z;
+        int maxVertX = v, maxVertY = v, maxVertZ = v;
+
+        for (; v != Mesh.VHead; v = m.V(v)._next)
+        {
+            ref var vc = ref m.V(v)._coords;
+            if (vc.X < minX) { minX = vc.X; minVertX = v; }
+            if (vc.Y < minY) { minY = vc.Y; minVertY = v; }
+            if (vc.Z < minZ) { minZ = vc.Z; minVertZ = v; }
+            if (vc.X > maxX) { maxX = vc.X; maxVertX = v; }
+            if (vc.Y > maxY) { maxY = vc.Y; maxVertY = v; }
+            if (vc.Z > maxZ) { maxZ = vc.Z; maxVertZ = v; }
+        }
+
+        // Find two vertices separated by at least 1/sqrt(3) of the maximum
+        // distance between any two vertices
+        int i = 0;
+        if (maxY - minY > maxX - minX) { i = 1; }
+        if (maxZ - minZ > (i == 0 ? maxX - minX : maxY - minY)) { i = 2; }
+        Real minVal = i == 0 ? minX : i == 1 ? minY : minZ;
+        Real maxVal = i == 0 ? maxX : i == 1 ? maxY : maxZ;
+        if (minVal >= maxVal)
+        {
+            // All vertices are the same -- normal doesn't matter
+            norm = new Vec3(0, 0, 1);
+            return;
+        }
+
+        // Look for a third vertex which forms the triangle with maximum area
+        // (Length of normal == twice the triangle area)
+        Real maxLen2 = 0, tLen2;
+        int v1 = i == 0 ? minVertX : i == 1 ? minVertY : minVertZ;
+        int v2 = i == 0 ? maxVertX : i == 1 ? maxVertY : maxVertZ;
+        Vec3 d1, d2, tNorm;
+        Vec3.Sub(ref m.V(v1)._coords, ref m.V(v2)._coords, out d1);
+        for (v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
+        {
+            Vec3.Sub(ref m.V(v)._coords, ref m.V(v2)._coords, out d2);
+            tNorm.X = d1.Y * d2.Z - d1.Z * d2.Y;
+            tNorm.Y = d1.Z * d2.X - d1.X * d2.Z;
+            tNorm.Z = d1.X * d2.Y - d1.Y * d2.X;
+            tLen2 = tNorm.X*tNorm.X + tNorm.Y*tNorm.Y + tNorm.Z*tNorm.Z;
+            if (tLen2 > maxLen2)
+            {
+                maxLen2 = tLen2;
+                norm = tNorm;
+            }
+        }
+
+        if (maxLen2 <= 0.0f)
+        {
+            // All points lie on a single line -- any decent normal will do
+            norm = Vec3.Zero;
+            i = Vec3.LongAxis(ref d1);
+            norm[i] = 1;
+        }
+    }
+
+    private void CheckOrientation()
+    {
+        var m = _mesh;
+
+        // When we compute the normal automatically, we choose the orientation
+        // so that the sum of the signed areas of all contours is non-negative.
+        Real area = 0.0f;
+        for (int f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = m.F(f)._next)
+        {
+            if (m.E(m.F(f)._anEdge)._winding <= 0)
+            {
+                continue;
+            }
+            area += m.FaceArea(f);
+        }
+        if (area < 0.0f)
+        {
+            // Reverse the orientation by flipping all the t-coordinates
+            for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
+            {
+                m.V(v)._t = -m.V(v)._t;
+            }
+            Vec3.Neg(ref _tUnit);
+        }
+    }
+
+    private void ProjectPolygon()
+    {
+        var m = _mesh;
+        var norm = _normal;
+
+        bool computedNormal = false;
+        if (norm.X == 0.0f && norm.Y == 0.0f && norm.Z == 0.0f)
+        {
+            ComputeNormal(ref norm);
+            _normal = norm;
+            computedNormal = true;
+        }
+
+        int i = Vec3.LongAxis(ref norm);
+
+        _sUnit[i] = 0;
+        _sUnit[(i + 1) % 3] = SUnitX;
+        _sUnit[(i + 2) % 3] = SUnitY;
+
+        _tUnit[i] = 0;
+        _tUnit[(i + 1) % 3] = norm[i] > 0.0f ? -SUnitY : SUnitY;
+        _tUnit[(i + 2) % 3] = norm[i] > 0.0f ? SUnitX : -SUnitX;
+
+        // Project the vertices onto the sweep plane
+        for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
+        {
+            Vec3.Dot(ref m.V(v)._coords, ref _sUnit, out m.V(v)._s);
+            Vec3.Dot(ref m.V(v)._coords, ref _tUnit, out m.V(v)._t);
+        }
+        if (computedNormal)
+        {
+            CheckOrientation();
+        }
+
+        // Compute ST bounds.
+        bool first = true;
+        for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
+        {
+            ref var vr = ref m.V(v);
+            if (first)
+            {
+                _bminX = _bmaxX = vr._s;
+                _bminY = _bmaxY = vr._t;
+                first = false;
+            }
+            else
+            {
+                if (vr._s < _bminX) _bminX = vr._s;
+                if (vr._s > _bmaxX) _bmaxX = vr._s;
+                if (vr._t < _bminY) _bminY = vr._t;
+                if (vr._t > _bmaxY) _bmaxY = vr._t;
+            }
+        }
+    }
+
+    /// <summary>
+    /// TessellateMonoRegion( face ) tessellates a monotone region
+    /// (what else would it do??)  The region must consist of a single
+    /// loop of half-edges (see mesh.h) oriented CCW.  "Monotone" in this
+    /// case means that any vertical line intersects the interior of the
+    /// region in a single interval.
+    ///
+    /// Tessellation consists of adding interior edges (actually pairs of
+    /// half-edges), to split the region into non-overlapping triangles.
+    ///
+    /// The basic idea is explained in Preparata and Shamos (which I don't
+    /// have handy right now), although their implementation is more
+    /// complicated than this one.  The are two edge chains, an upper chain
+    /// and a lower chain.  We process all vertices from both chains in order,
+    /// from right to left.
+    ///
+    /// The algorithm ensures that the following invariant holds after each
+    /// vertex is processed: the untessellated region consists of two
+    /// chains, where one chain (say the upper) is a single edge, and
+    /// the other chain is concave.  The left vertex of the single edge
+    /// is always to the left of all vertices in the concave chain.
+    ///
+    /// Each step consists of adding the rightmost unprocessed vertex to one
+    /// of the two chains, and forming a fan of triangles from the rightmost
+    /// of two chain endpoints.  Determining whether we can add each triangle
+    /// to the fan is a simple orientation test.  By making the fan as large
+    /// as possible, we restore the invariant (check it yourself).
+    /// </summary>
+    private void TessellateMonoRegion(int face)
+    {
+        var m = _mesh;
+
+        // All edges are oriented CCW around the boundary of the region.
+        // First, find the half-edge whose origin vertex is rightmost.
+        // Since the sweep goes from left to right, face->anEdge should
+        // be close to the edge we want.
+        int up = m.F(face)._anEdge;
+        Debug.Assert(m.Lnext(up) != up && m.Lnext(m.Lnext(up)) != up);
+
+        while (VertLeq(m.Dst(up), m.Org(up))) up = m.Lprev(up);
+        while (VertLeq(m.Org(up), m.Dst(up))) up = m.Lnext(up);
+
+        int lo = m.Lprev(up);
+
+        while (m.Lnext(up) != lo)
+        {
+            if (VertLeq(m.Dst(up), m.Org(lo)))
+            {
+                // up.Dst is on the left. It is safe to form triangles from lo.Org.
+                // The EdgeGoesLeft test guarantees progress even when some triangles
+                // are CW, given that the upper and lower chains are truly monotone.
+                while (m.Lnext(lo) != up && (EdgeGoesLeft(m.Lnext(lo))
+                    || EdgeSign(m.Org(lo), m.Dst(lo), m.Dst(m.Lnext(lo))) <= 0.0f))
+                {
+                    lo = Mesh.Sym(m.Connect(m.Lnext(lo), lo));
+                }
+                lo = m.Lprev(lo);
+            }
+            else
+            {
+                // lo.Org is on the left.  We can make CCW triangles from up.Dst.
+                while (m.Lnext(lo) != up && (EdgeGoesRight(m.Lprev(up))
+                    || EdgeSign(m.Dst(up), m.Org(up), m.Org(m.Lprev(up))) >= 0.0f))
+                {
+                    up = Mesh.Sym(m.Connect(up, m.Lprev(up)));
+                }
+                up = m.Lnext(up);
+            }
+        }
+
+        // Now lo.Org == up.Dst == the leftmost vertex.  The remaining region
+        // can be tessellated in a fan from this leftmost vertex.
+        Debug.Assert(m.Lnext(lo) != up);
+        while (m.Lnext(m.Lnext(lo)) != up)
+        {
+            lo = Mesh.Sym(m.Connect(m.Lnext(lo), lo));
+        }
+    }
+
+    /// <summary>
+    /// TessellateInterior( mesh ) tessellates each region of
+    /// the mesh which is marked "inside" the polygon. Each such region
+    /// must be monotone.
+    /// </summary>
+    private void TessellateInterior()
+    {
+        var m = _mesh;
+        int f, next;
+        for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = next)
+        {
+            // Make sure we don't try to tessellate the new triangles.
+            next = m.F(f)._next;
+            if (m.F(f)._inside)
+            {
+                TessellateMonoRegion(f);
+            }
+        }
+    }
+
+    /// <summary>
+    /// DiscardExterior zaps (ie. sets to Nil) all faces
+    /// which are not marked "inside" the polygon.  Since further mesh operations
+    /// on Nil faces are not allowed, the main purpose is to clean up the
+    /// mesh so that exterior loops are not represented in the data structure.
+    /// </summary>
+    private void DiscardExterior()
+    {
+        var m = _mesh;
+        int f, next;
+
+        for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = next)
+        {
+            // Since f will be destroyed, save its next pointer.
+            next = m.F(f)._next;
+            if( ! m.F(f)._inside ) {
+                m.ZapFace(f);
+            }
+        }
+    }
+
+    /// <summary>
+    /// SetWindingNumber( value, keepOnlyBoundary ) resets the
+    /// winding numbers on all edges so that regions marked "inside" the
+    /// polygon have a winding number of "value", and regions outside
+    /// have a winding number of 0.
+    ///
+    /// If keepOnlyBoundary is TRUE, it also deletes all edges which do not
+    /// separate an interior region from an exterior one.
+    /// </summary>
+    private void SetWindingNumber(int value, bool keepOnlyBoundary)
+    {
+        var m = _mesh;
+        int e, eNext;
+
+        for (e = m.E(Mesh.EHead)._next; e != Mesh.EHead; e = eNext)
+        {
+            eNext = m.E(e)._next;
+            if (m.F(m.Rface(e))._inside != m.F(m.Lface(e))._inside)
+            {
+
+                /* This is a boundary edge (one side is interior, one is exterior). */
+                m.E(e)._winding = (m.F(m.Lface(e))._inside) ? value : -value;
+            }
+            else
+            {
+
+                /* Both regions are interior, or both are exterior. */
+                if (!keepOnlyBoundary)
+                {
+                    m.E(e)._winding = 0;
+                }
+                else
+                {
+                    m.Delete(e);
+                }
+            }
+        }
+
+    }
+
+    private int GetNeighbourFace(int edge)
+    {
+        var m = _mesh;
+        if (m.Rface(edge) == Mesh.Nil)
+            return Undef;
+        if (!m.F(m.Rface(edge))._inside)
+            return Undef;
+        return m.F(m.Rface(edge))._n;
+    }
+
+    private void OutputPolymesh(ElementType elementType, int polySize)
+    {
+        var m = _mesh;
+        int v;
+        int f;
+        int edge;
+        int maxFaceCount = 0;
+        int maxVertexCount = 0;
+        int faceVerts, i;
+
+        if (polySize < 3)
+        {
+            polySize = 3;
+        }
+        // Assume that the input data is triangles now.
+        // Try to merge as many polygons as possible
+        if (polySize > 3)
+        {
+            m.MergeConvexFaces(polySize);
+        }
+
+        // Mark unused
+        for (v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
+            m.V(v)._n = Undef;
+
+        // Create unique IDs for all vertices and faces.
+        for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = m.F(f)._next)
+        {
+            m.F(f)._n = Undef;
+            if (!m.F(f)._inside) continue;
+
+            if (NoEmptyPolygons)
+            {
+                var area = m.FaceArea(f);
+                if (Math.Abs(area) < Real.Epsilon)
+                {
+                    continue;
+                }
+            }
+
+            edge = m.F(f)._anEdge;
+            faceVerts = 0;
+            do {
+                v = m.Org(edge);
+                if (m.V(v)._n == Undef)
+                {
+                    m.V(v)._n = maxVertexCount;
+                    maxVertexCount++;
+                }
+                faceVerts++;
+                edge = m.Lnext(edge);
+            }
+            while (edge != m.F(f)._anEdge);
+
+            Debug.Assert(faceVerts <= polySize);
+
+            m.F(f)._n = maxFaceCount;
+            ++maxFaceCount;
+        }
+
+        _elementCount = maxFaceCount;
+        if (elementType == ElementType.ConnectedPolygons)
+            maxFaceCount *= 2;
+        _elements = new int[maxFaceCount * polySize];
+
+        _vertexCount = maxVertexCount;
+        _vertices = new ContourVertex[_vertexCount];
+
+        // Output vertices.
+        for (v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
+        {
+            if (m.V(v)._n != Undef)
+            {
+                // Store coordinate
+                int n = m.V(v)._n;
+                _vertices[n].Position = m.V(v)._coords;
+                _vertices[n].Data = m._vertData[v];
+            }
+        }
+
+        // Output indices.
+        int elementIndex = 0;
+        for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = m.F(f)._next)
+        {
+            if (!m.F(f)._inside) continue;
+
+            if (NoEmptyPolygons)
+            {
+                var area = m.FaceArea(f);
+                if (Math.Abs(area) < Real.Epsilon)
+                {
+                    continue;
+                }
+            }
+
+            // Store polygon
+            edge = m.F(f)._anEdge;
+            faceVerts = 0;
+            do {
+                v = m.Org(edge);
+                _elements[elementIndex++] = m.V(v)._n;
+                faceVerts++;
+                edge = m.Lnext(edge);
+            } while (edge != m.F(f)._anEdge);
+            // Fill unused.
+            for (i = faceVerts; i < polySize; ++i)
+            {
+                _elements[elementIndex++] = Undef;
+            }
+
+            // Store polygon connectivity
+            if (elementType == ElementType.ConnectedPolygons)
+            {
+                edge = m.F(f)._anEdge;
+                do
+                {
+                    _elements[elementIndex++] = GetNeighbourFace(edge);
+                    edge = m.Lnext(edge);
+                } while (edge != m.F(f)._anEdge);
+                // Fill unused.
+                for (i = faceVerts; i < polySize; ++i)
+                {
+                    _elements[elementIndex++] = Undef;
+                }
+            }
+        }
+    }
+
+    private void OutputContours()
+    {
+        var m = _mesh;
+        int f;
+        int edge, start;
+        int startVert = 0;
+        int vertCount = 0;
+
+        _vertexCount = 0;
+        _elementCount = 0;
+
+        for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = m.F(f)._next)
+        {
+            if (!m.F(f)._inside) continue;
+
+            start = edge = m.F(f)._anEdge;
+            do
+            {
+                ++_vertexCount;
+                edge = m.Lnext(edge);
+            }
+            while (edge != start);
+
+            ++_elementCount;
+        }
+
+        _elements = new int[_elementCount * 2];
+        _vertices = new ContourVertex[_vertexCount];
+
+        int vertIndex = 0;
+        int elementIndex = 0;
+
+        startVert = 0;
+
+        for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = m.F(f)._next)
+        {
+            if (!m.F(f)._inside) continue;
+
+            vertCount = 0;
+            start = edge = m.F(f)._anEdge;
+            do {
+                _vertices[vertIndex].Position = m.V(m.Org(edge))._coords;
+                _vertices[vertIndex].Data = m._vertData[m.Org(edge)];
+                ++vertIndex;
+                ++vertCount;
+                edge = m.Lnext(edge);
+            } while (edge != start);
+
+            _elements[elementIndex++] = startVert;
+            _elements[elementIndex++] = vertCount;
+
+            startVert += vertCount;
+        }
+    }
+
+    private static Real SignedArea(IList<ContourVertex> vertices)
+    {
+        Real area = 0.0f;
+
+        for (int i = 0; i < vertices.Count; i++)
+        {
+            var v0 = vertices[i];
+            var v1 = vertices[(i + 1) % vertices.Count];
+
+            area += v0.Position.X * v1.Position.Y;
+            area -= v0.Position.Y * v1.Position.X;
+        }
+
+        return 0.5f * area;
+    }
+
+    private static Real SignedArea(ReadOnlySpan<ContourVertex> vertices)
+    {
+        Real area = 0.0f;
+
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            ref readonly var v0 = ref vertices[i];
+            ref readonly var v1 = ref vertices[(i + 1) % vertices.Length];
+
+            area += v0.Position.X * v1.Position.Y;
+            area -= v0.Position.Y * v1.Position.X;
+        }
+
+        return 0.5f * area;
+    }
+
+    /// <summary>
+    /// Adds a closed contour to be tessellated.
+    /// </summary>
+    /// <param name="vertices"> Vertices of the contour. </param>
+    /// <param name="forceOrientation">
+    /// Orientation of the contour.
+    /// <see cref="ContourOrientation.Original"/> keeps the orientation of the input vertices.
+    /// <see cref="ContourOrientation.Clockwise"/> and <see cref="ContourOrientation.CounterClockwise"/>
+    /// force the vertices to have a specified orientation.
+    /// </param>
+    public void AddContour(ContourVertex[] vertices, ContourOrientation forceOrientation = ContourOrientation.Original)
+    {
+        AddContourInternal(vertices, forceOrientation);
+    }
+
+    /// <summary>
+    /// Adds a closed contour to be tessellated, without requiring the caller to
+    /// materialize an array. See <see cref="AddContour(ContourVertex[], ContourOrientation)"/>.
+    /// </summary>
+    public void AddContour(ReadOnlySpan<ContourVertex> vertices, ContourOrientation forceOrientation = ContourOrientation.Original)
+    {
+        bool reverse = ContourSetup(
+            forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
+
+        int e = Mesh.Nil;
+        for (int i = 0; i < vertices.Length; ++i)
+        {
+            int index = reverse ? vertices.Length - 1 - i : i;
+            e = AppendContourVertex(e, in vertices[index]);
+        }
+    }
+
+    /// <summary>
+    /// Adds a closed contour to be tessellated.
+    /// </summary>
+    /// <param name="vertices"> Vertices of the contour. </param>
+    /// <param name="forceOrientation">
+    /// Orientation of the contour.
+    /// <see cref="ContourOrientation.Original"/> keeps the orientation of the input vertices.
+    /// <see cref="ContourOrientation.Clockwise"/> and <see cref="ContourOrientation.CounterClockwise"/>
+    /// force the vertices to have a specified orientation.
+    /// </param>
+    public void AddContour(IList<ContourVertex> vertices, ContourOrientation forceOrientation = ContourOrientation.Original)
+    {
+        AddContourInternal(vertices, forceOrientation);
+    }
+
+    /// <summary>
+    /// Appends one vertex to the contour under construction and returns the
+    /// current edge. Pass Mesh.Nil for the first vertex of a contour.
+    /// </summary>
+    private int AppendContourVertex(int e, in ContourVertex vertex)
+    {
+        var m = _mesh;
+        if (e == Mesh.Nil)
+        {
+            e = m.MakeEdge();
+            m.Splice(e, Mesh.Sym(e));
+        }
+        else
+        {
+            // Create a new vertex and edge which immediately follow e
+            // in the ordering around the left face.
+            m.SplitEdge(e);
+            e = m.Lnext(e);
+        }
+
+        // The new vertex is now e._Org.
+        int org = m.Org(e);
+        m.V(org)._coords = vertex.Position;
+        m._vertData[org] = vertex.Data;
+
+        // The winding of an edge says how the winding number changes as we
+        // cross from the edge's right face to its left face.  We add the
+        // vertices in such an order that a CCW contour will add +1 to
+        // the winding number of the region inside the contour.
+        m.E(e)._winding = 1;
+        m.E(Mesh.Sym(e))._winding = -1;
+
+        return e;
+    }
+
+    private bool ContourSetup(Real signedArea, ContourOrientation forceOrientation)
+    {
+        if (!_meshInitialized)
+        {
+            _mesh.Init();
+            _meshInitialized = true;
+        }
+        return (forceOrientation == ContourOrientation.Clockwise && signedArea < 0.0f)
+            || (forceOrientation == ContourOrientation.CounterClockwise && signedArea > 0.0f);
+    }
+
+    // Array fast path: element access goes through 'in' references, no copies.
+    private void AddContourInternal(ContourVertex[] vertices, ContourOrientation forceOrientation)
+    {
+        bool reverse = ContourSetup(
+            forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
+
+        int e = Mesh.Nil;
+        for (int i = 0; i < vertices.Length; ++i)
+        {
+            int index = reverse ? vertices.Length - 1 - i : i;
+            e = AppendContourVertex(e, in vertices[index]);
+        }
+    }
+
+    private void AddContourInternal(IList<ContourVertex> vertices, ContourOrientation forceOrientation)
+    {
+        if (vertices is ContourVertex[] array)
+        {
+            AddContourInternal(array, forceOrientation);
+            return;
+        }
+
+        bool reverse = ContourSetup(
+            forceOrientation != ContourOrientation.Original ? SignedArea(vertices) : 0.0f, forceOrientation);
+
+        int e = Mesh.Nil;
+        for (int i = 0; i < vertices.Count; ++i)
+        {
+            int index = reverse ? vertices.Count - 1 - i : i;
+            var vertex = vertices[index];
+            e = AppendContourVertex(e, in vertex);
+        }
+    }
+
+    /// <summary>
+    /// Tessellates the input contours.
+    /// </summary>
+    /// <param name="windingRule"> Winding rule used for tessellation. See <see cref="WindingRule"/> for details. </param>
+    /// <param name="elementType"> Tessellation output type. See <see cref="ElementType"/> for details. </param>
+    /// <param name="polySize"> Number of vertices per polygon if output is polygons. </param>
+    /// <param name="combineCallback"> Interpolator used to determine the data payload of generated vertices. </param>
+    /// <param name="normal"> Normal of the input contours. If set to zero, the normal will be calculated during tessellation. </param>
+    public void Tessellate(WindingRule windingRule = WindingRule.EvenOdd, ElementType elementType = ElementType.Polygons, int polySize = 3,
+        CombineCallback combineCallback = null, Vec3 normal = new Vec3())
+    {
+        _normal = normal;
+        _vertices = null;
+        _elements = null;
+
+        _windingRule = windingRule;
+        _combineCallback = combineCallback;
+
+        if (!_meshInitialized)
+        {
+            return;
+        }
+
+        // Determine the polygon normal and project vertices onto the plane
+        // of the polygon.
+        ProjectPolygon();
+
+        // ComputeInterior computes the planar arrangement specified
+        // by the given contours, and further subdivides this arrangement
+        // into regions.  Each region is marked "inside" if it belongs
+        // to the polygon, according to the rule given by windingRule.
+        // Each interior region is guaranteed be monotone.
+        ComputeInterior();
+
+        // If the user wants only the boundary contours, we throw away all edges
+        // except those which separate the interior from the exterior.
+        // Otherwise we tessellate all the regions marked "inside".
+        if (elementType == ElementType.BoundaryContours)
+        {
+            SetWindingNumber(1, true);
+        }
+        else
+        {
+            TessellateInterior();
+        }
+
+        _mesh.Check();
+
+        if (elementType == ElementType.BoundaryContours)
+        {
+            OutputContours();
+        }
+        else
+        {
+            OutputPolymesh(elementType, polySize);
+        }
+
+        // Release user-data references; the arenas themselves are recycled by
+        // the next AddContour.
+        _mesh.ClearData();
+        _meshInitialized = false;
+    }
+}

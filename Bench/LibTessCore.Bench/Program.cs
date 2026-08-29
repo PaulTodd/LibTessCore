@@ -44,6 +44,39 @@ else
         case "nuget": NugetRunner.Run(mode, reps); break;
         case "p2t": P2TBench.Run(reps); break;
         case "profile": ProfileRunner.Run(reps); break;
+        case "combine":
+        {
+            // Combine-contract probe: an n-pointed star polygon (connect every
+            // second vertex) has ~n self-intersections, so the combine path
+            // dominates. Legacy contract allocates two arrays per intersection;
+            // the CombineFunc contract allocates nothing.
+            const int n = 2001;
+            var star = new LibTessCore.ContourVertex[n];
+            var payload = new object();
+            for (int i = 0; i < n; i++)
+            {
+                double a = 2 * Math.PI * (i * 2 % n) / n;
+                star[i].Position = new LibTessCore.Vec3((float)Math.Cos(a) * 100, (float)Math.Sin(a) * 100, 0);
+                star[i].Data = payload;
+            }
+            LibTessCore.CombineCallback legacy = (pos, data, weights) => data[0];
+            LibTessCore.CombineFunc func = (LibTessCore.Vec3 pos, in LibTessCore.VertexCombineSources src) => src.Data0;
+
+            void Measure(string label, Action<LibTessCore.Tess> pass)
+            {
+                var tess = new LibTessCore.Tess { ReuseOutputBuffers = true };
+                pass(tess); pass(tess); // warm
+                long alloc0 = GC.GetAllocatedBytesForCurrentThread();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                for (int r = 0; r < reps; r++) pass(tess);
+                sw.Stop();
+                long alloc = (GC.GetAllocatedBytesForCurrentThread() - alloc0) / reps;
+                System.Console.WriteLine($"combine {label,-8} {sw.Elapsed.TotalMilliseconds / reps,9:F3} ms/pass  alloc/pass={alloc / 1024.0,8:F1}KB  tris={tess.ElementCount}");
+            }
+            Measure("legacy", t => { t.AddContour(star); t.Tessellate(LibTessCore.WindingRule.EvenOdd, LibTessCore.ElementType.Polygons, 3, legacy); });
+            Measure("func", t => { t.AddContour(star); t.Tessellate(func); });
+            break;
+        }
         case "merge":
         {
             // Merge-cost probe: a large convex fan is the worst case for
@@ -81,6 +114,6 @@ else
                 else if (leg2 == "nuget") NugetRunner.Run("fresh", reps);
             }
             break;
-        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | profile | merge | seq | all"); break;
+        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | profile | merge | combine | seq | all"); break;
     }
 }

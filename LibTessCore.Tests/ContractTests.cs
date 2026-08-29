@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using NUnit.Framework;
 #if DOUBLE
@@ -119,12 +119,57 @@ namespace LibTessCore.Tests
         [Test]
         public void Tessellate_InvalidSentinelCoord_Throws()
         {
-            foreach (var bad in new[] { 0.0f, -1.0f, float.NaN, float.PositiveInfinity })
+            foreach (var bad in new Real[] { 0.0f, -1.0f, Real.NaN, Real.PositiveInfinity })
             {
                 var tess = new Tess { SentinelCoord = bad };
                 tess.AddContour(Square());
                 Assert.Throws<InvalidOperationException>(() => tess.Tessellate(), "SentinelCoord=" + bad);
             }
+        }
+
+        [Test]
+        public void Tessellate_CoordinatesBeyondSentinelEnvelope_ThrowNotSupported()
+        {
+            // Finite but bigger than the sweep's sentinel coordinates: accepted
+            // by AddContour, rejected at Tessellate before the sweep can corrupt
+            // its dictionary ordering.
+#if DOUBLE
+            const double big = 5e150; // double sentinel default is 4e150
+#else
+            const float big = 5e30f;  // float sentinel default is 4e30
+#endif
+            var huge = new[]
+            {
+                new ContourVertex(new Vec3(0, 0, 0)),
+                new ContourVertex(new Vec3(big, 0, 0)),
+                new ContourVertex(new Vec3(big, big, 0)),
+                new ContourVertex(new Vec3(0, big, 0)),
+            };
+            var tess = new Tess();
+            tess.AddContour(huge);
+            Assert.Throws<NotSupportedException>(() => tess.Tessellate());
+
+            // The failure is clean: the instance takes new input immediately.
+            tess.AddContour(Square());
+            tess.Tessellate();
+            Assert.That(tess.ElementCount, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void Tessellate_LargeCoordinatesInsideEnvelope_Work()
+        {
+            const float big = 1e29f; // default float sentinel is 4e30
+            var tess = new Tess();
+            tess.AddContour(new[]
+            {
+                new ContourVertex(new Vec3(0, 0, 0)),
+                new ContourVertex(new Vec3(big, 0, 0)),
+                new ContourVertex(new Vec3(big, big, 0)),
+                new ContourVertex(new Vec3(0, big, 0)),
+            });
+            tess.Tessellate();
+            Assert.That(tess.ElementCount, Is.EqualTo(2));
+            Assert.That(tess.VertexCount, Is.EqualTo(4));
         }
 
         [Test]

@@ -496,13 +496,12 @@ public partial class Tess
         VertexWeights(isect, orgUp, dstUp, out w0, out w1);
         VertexWeights(isect, orgLo, dstLo, out w2, out w3);
 
-        if (_combineCallback != null)
+        if (_combineFunc != null)
         {
-            m.SetData(isect, _combineCallback(
-                m.V(isect)._coords,
-                new object?[] { m.GetData(orgUp), m.GetData(dstUp), m.GetData(orgLo), m.GetData(dstLo) },
-                new Real[] { w0, w1, w2, w3 }
-            ));
+            var sources = new VertexCombineSources(
+                m.GetData(orgUp), m.GetData(dstUp), m.GetData(orgLo), m.GetData(dstLo),
+                w0, w1, w2, w3);
+            m.SetData(isect, _combineFunc(m.V(isect)._coords, in sources));
         }
     }
 

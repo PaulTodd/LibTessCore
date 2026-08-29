@@ -15,11 +15,6 @@
     <Build Solution="DebugDouble|*" Project="false" />
     <Build Solution="ReleaseDouble|*" Project="false" />
   </Project>
-  <Project Path="LibTessCore.Tests/LibTessCore.Tests.csproj">
-    <BuildType Solution="DebugDouble|*" Project="Debug" />
-    <BuildType Solution="ReleaseDouble|*" Project="Release" />
-    <Build Solution="DebugDouble|*" Project="false" />
-    <Build Solution="ReleaseDouble|*" Project="false" />
-  </Project>
+  <Project Path="LibTessCore.Tests/LibTessCore.Tests.csproj" />
   <Project Path="LibTessCore/LibTessCore.csproj" />
 </Solution>

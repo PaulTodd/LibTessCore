@@ -1,8 +1,20 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <LangVersion>latest</LangVersion>
+    <Configurations>Debug;Release;DebugDouble;ReleaseDouble</Configurations>
+  </PropertyGroup>
+  <!-- The Double configurations run the same suite against the
+       LibTessCore.Double assembly: the Configuration flows to the
+       ProjectReference, and DOUBLE switches the test sources' usings and the
+       snapshot baseline file. -->
+  <PropertyGroup Condition=" '$(Configuration)' == 'DebugDouble' ">
+    <DefineConstants>$(DefineConstants);DEBUG;DOUBLE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'ReleaseDouble' ">
+    <DefineConstants>$(DefineConstants);DOUBLE</DefineConstants>
+    <Optimize>true</Optimize>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.9.0" />

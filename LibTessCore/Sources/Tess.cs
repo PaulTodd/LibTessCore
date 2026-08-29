@@ -115,7 +115,61 @@ public struct ContourVertex
     public override readonly string ToString() => $"{Position}, {Data}";
 }
 
+/// <summary>
+/// Legacy combine contract: allocates one data array and one weight array per
+/// intersection. Kept for compatibility; new code should prefer
+/// <see cref="CombineFunc"/>, which passes the same information through
+/// <see cref="VertexCombineSources"/> without any per-intersection allocation.
+/// </summary>
 public delegate object? CombineCallback(Vec3 position, object?[] data, Real[] weights);
+
+/// <summary>
+/// The four sources of a generated intersection vertex: the payloads of the
+/// two intersecting edges' endpoints and the interpolation weight of each.
+/// The two weights of each edge sum to 0.5 (each edge contributes half the
+/// blend). A ref struct: it is only valid for the duration of the combine
+/// call and cannot be stored — copy the values out if they are needed later.
+/// </summary>
+public readonly ref struct VertexCombineSources
+{
+    public readonly object? Data0, Data1, Data2, Data3;
+    public readonly Real Weight0, Weight1, Weight2, Weight3;
+
+    internal VertexCombineSources(object? d0, object? d1, object? d2, object? d3,
+        Real w0, Real w1, Real w2, Real w3)
+    {
+        Data0 = d0; Data1 = d1; Data2 = d2; Data3 = d3;
+        Weight0 = w0; Weight1 = w1; Weight2 = w2; Weight3 = w3;
+    }
+
+    /// <summary>Payload of source <paramref name="index"/> (0..3).</summary>
+    public object? Data(int index) => index switch
+    {
+        0 => Data0,
+        1 => Data1,
+        2 => Data2,
+        3 => Data3,
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
+
+    /// <summary>Weight of source <paramref name="index"/> (0..3).</summary>
+    public Real Weight(int index) => index switch
+    {
+        0 => Weight0,
+        1 => Weight1,
+        2 => Weight2,
+        3 => Weight3,
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
+}
+
+/// <summary>
+/// Allocation-free combine contract: called once per generated intersection
+/// vertex with the interpolated position and the four weighted sources, and
+/// returns the payload for the new vertex. See
+/// <see cref="Tess.Tessellate(CombineFunc, WindingRule, ElementType, int, Vec3)"/>.
+/// </summary>
+public delegate object? CombineFunc(Vec3 position, in VertexCombineSources sources);
 
 /// <summary>
 /// Tessellator, the main class to use.
@@ -164,7 +218,9 @@ public partial class Tess
     private PriorityQueue _pq = null!;
     private int _event = Mesh.Nil;
 
-    private CombineCallback? _combineCallback;
+    // The sweep always talks to the allocation-free contract; the legacy
+    // delegate is adapted into it (allocating, as it always did) at the call.
+    private CombineFunc? _combineFunc;
 
     // Reserved arena slot used as the search key in ConnectLeftVertex;
     // never enters the dictionary and is never freed.
@@ -878,7 +934,7 @@ public partial class Tess
     {
         _mesh.Discard();
         _meshInitialized = false;
-        _combineCallback = null;
+        _combineFunc = null;
         _normal = Vec3.Zero;
         SetEmptyOutput();
     }
@@ -1138,6 +1194,34 @@ public partial class Tess
     public void Tessellate(WindingRule windingRule = WindingRule.EvenOdd, ElementType elementType = ElementType.Polygons, int polySize = 3,
         CombineCallback? combineCallback = null, Vec3 normal = new Vec3())
     {
+        // Compatibility adapter: rebuild the legacy per-intersection arrays.
+        // This is exactly as allocating as the old contract was; the
+        // CombineFunc overload is the allocation-free path.
+        CombineFunc? adapted = combineCallback == null
+            ? null
+            : (Vec3 position, in VertexCombineSources sources) => combineCallback(
+                position,
+                new object?[] { sources.Data0, sources.Data1, sources.Data2, sources.Data3 },
+                new Real[] { sources.Weight0, sources.Weight1, sources.Weight2, sources.Weight3 });
+        TessellateCore(windingRule, elementType, polySize, adapted, normal);
+    }
+
+    /// <summary>
+    /// Tessellates the input contours with an allocation-free combine
+    /// contract: <paramref name="combine"/> receives each generated
+    /// intersection vertex's position and its four weighted sources with no
+    /// per-intersection allocation. Otherwise identical to
+    /// <see cref="Tessellate(WindingRule, ElementType, int, CombineCallback, Vec3)"/>.
+    /// </summary>
+    public void Tessellate(CombineFunc? combine, WindingRule windingRule = WindingRule.EvenOdd,
+        ElementType elementType = ElementType.Polygons, int polySize = 3, Vec3 normal = new Vec3())
+    {
+        TessellateCore(windingRule, elementType, polySize, combine, normal);
+    }
+
+    private void TessellateCore(WindingRule windingRule, ElementType elementType, int polySize,
+        CombineFunc? combine, Vec3 normal)
+    {
         // Everything is validated before any state changes, so a rejected call
         // leaves pending contours intact and tessellatable.
         if (windingRule != WindingRule.EvenOdd && windingRule != WindingRule.NonZero
@@ -1171,7 +1255,7 @@ public partial class Tess
 
         _normal = normal;
         _windingRule = windingRule;
-        _combineCallback = combineCallback;
+        _combineFunc = combine;
         SetEmptyOutput();
 
         bool completed = false;
@@ -1229,7 +1313,7 @@ public partial class Tess
             // The callback must never outlive the call — it can root arbitrary
             // user object graphs — and a failed sweep leaves structures that
             // cannot be trusted for the next run.
-            _combineCallback = null;
+            _combineFunc = null;
             if (!completed)
             {
                 ResetAfterFailure();

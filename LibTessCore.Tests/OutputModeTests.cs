@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
@@ -82,6 +82,64 @@ namespace LibTessCore.Tests
             Assert.That(expectedStart, Is.EqualTo(tess.VertexCount), "ranges must cover the vertex array exactly");
         }
 
+        // ---- polygon merging (polySize > 3) ------------------------------------
+
+        [Test]
+        public void Merge_ConvexSquare_BecomesOneQuad()
+        {
+            var tess = new Tess();
+            tess.AddContour(SquareAt(0, 0, 1, 1, null));
+            tess.Tessellate(WindingRule.EvenOdd, ElementType.Polygons, 4);
+
+            Assert.That(tess.ElementCount, Is.EqualTo(1), "two triangles of a convex quad must merge");
+            var quad = Enumerable.Range(0, 4).Select(i => tess.Elements[i]).ToArray();
+            Assert.That(quad, Has.None.EqualTo(Tess.Undef));
+            Assert.That(quad.Distinct().Count(), Is.EqualTo(4));
+        }
+
+        [Test]
+        public void Merge_NeverProducesConcavePolygons()
+        {
+            // An L-shape triangulated then merged with a generous polySize:
+            // every output polygon must still be convex.
+            var l = new[]
+            {
+                new ContourVertex(new Vec3(0, 0, 0)),
+                new ContourVertex(new Vec3(2, 0, 0)),
+                new ContourVertex(new Vec3(2, 1, 0)),
+                new ContourVertex(new Vec3(1, 1, 0)),
+                new ContourVertex(new Vec3(1, 2, 0)),
+                new ContourVertex(new Vec3(0, 2, 0)),
+            };
+            var tess = new Tess();
+            tess.AddContour(l);
+            tess.Tessellate(WindingRule.EvenOdd, ElementType.Polygons, 6);
+
+            for (int f = 0; f < tess.ElementCount; f++)
+            {
+                var poly = new List<(double x, double y)>();
+                for (int k = 0; k < 6; k++)
+                {
+                    int index = tess.Elements[f * 6 + k];
+                    if (index == Tess.Undef)
+                    {
+                        break;
+                    }
+                    poly.Add((tess.Vertices[index].Position.X, tess.Vertices[index].Position.Y));
+                }
+                Assert.That(poly.Count, Is.InRange(3, 6));
+                for (int k = 0; k < poly.Count; k++)
+                {
+                    var a = poly[k];
+                    var b = poly[(k + 1) % poly.Count];
+                    var c = poly[(k + 2) % poly.Count];
+                    double cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    Assert.That(cross, Is.GreaterThanOrEqualTo(-1e-6),
+                        $"polygon {f} has a reflex corner at vertex {k}");
+                }
+            }
+        }
+
         // ---- combine callback contract ---------------------------------------
 
         static ContourVertex[] SquareAt(float x0, float y0, float x1, float y1, object data) => new[]
@@ -99,7 +157,7 @@ namespace LibTessCore.Tests
             // (2,1) and (1,2).
             var a = new object();
             var b = new object();
-            var calls = new List<(Vec3 pos, object[] data, float[] weights)>();
+            var calls = new List<(Vec3 pos, object[] data, double[] weights)>();
             var marker = new object();
 
             var tess = new Tess();
@@ -108,7 +166,7 @@ namespace LibTessCore.Tests
             tess.Tessellate(WindingRule.EvenOdd, ElementType.Polygons, 3,
                 (pos, data, weights) =>
                 {
-                    calls.Add((pos, (object[])data.Clone(), (float[])weights.Clone()));
+                    calls.Add((pos, (object[])data.Clone(), weights.Select(w => (double)w).ToArray()));
                     return marker;
                 });
 
@@ -143,6 +201,88 @@ namespace LibTessCore.Tests
             Assert.That(generated.Length, Is.EqualTo(2));
             Assert.That(generated[0].X, Is.EqualTo(positions[0].X).Within(1e-6f));
             Assert.That(generated[1].X, Is.EqualTo(positions[1].X).Within(1e-6f));
+        }
+
+        [Test]
+        public void CombineFunc_MatchesLegacyCallback_Exactly()
+        {
+            var a = new object();
+            var b = new object();
+
+            var legacy = new Tess();
+            legacy.AddContour(SquareAt(0, 0, 2, 2, a));
+            legacy.AddContour(SquareAt(1, 1, 3, 3, b));
+            var legacyCalls = new List<(object[] data, double[] weights)>();
+            legacy.Tessellate(WindingRule.EvenOdd, ElementType.Polygons, 3,
+                (pos, data, weights) =>
+                {
+                    legacyCalls.Add(((object[])data.Clone(), weights.Select(w => (double)w).ToArray()));
+                    return null;
+                });
+
+            var modern = new Tess();
+            modern.AddContour(SquareAt(0, 0, 2, 2, a));
+            modern.AddContour(SquareAt(1, 1, 3, 3, b));
+            var modernCalls = new List<(object[] data, double[] weights)>();
+            modern.Tessellate(
+                (Vec3 pos, in VertexCombineSources src) =>
+                {
+                    modernCalls.Add((
+                        new[] { src.Data0, src.Data1, src.Data2, src.Data3 },
+                        new[] { (double)src.Weight0, src.Weight1, src.Weight2, src.Weight3 }));
+                    return null;
+                });
+
+            Assert.That(modernCalls.Count, Is.EqualTo(legacyCalls.Count));
+            for (int i = 0; i < legacyCalls.Count; i++)
+            {
+                Assert.That(modernCalls[i].data, Is.EqualTo(legacyCalls[i].data).AsCollection, "sources differ at call " + i);
+                Assert.That(modernCalls[i].weights, Is.EqualTo(legacyCalls[i].weights).AsCollection, "weights differ at call " + i);
+            }
+
+            var mode = new SnapshotTests.Mode { ElementType = ElementType.Polygons, PolySize = 3 };
+            Assert.That(SnapshotTests.HashResult(modern, mode), Is.EqualTo(SnapshotTests.HashResult(legacy, mode)),
+                "both combine contracts must produce identical output");
+        }
+
+        [Test]
+        public void CombineFunc_SteadyState_AllocatesNothing()
+        {
+            // A warmed-up recycling tessellator running a heavily
+            // self-intersecting, payload-carrying input through the CombineFunc
+            // path must allocate zero bytes per pass. The legacy contract can't
+            // do this (it allocates two arrays per intersection by design).
+            var asset = Asset("star-intersect");
+            var contours = asset.Polygons
+                .Select(poly =>
+                {
+                    var v = new ContourVertex[poly.Count];
+                    for (int i = 0; i < poly.Count; i++)
+                    {
+                        v[i].Position = new Vec3(poly[i].X, poly[i].Y, poly[i].Z);
+                        v[i].Data = "payload";
+                    }
+                    return v;
+                })
+                .ToArray();
+
+            var payload = new object();
+            CombineFunc combine = (Vec3 pos, in VertexCombineSources src) => payload;
+
+            var tess = new Tess { ReuseOutputBuffers = true };
+            for (int warm = 0; warm < 3; warm++)
+            {
+                foreach (var c in contours) { tess.AddContour(c); }
+                tess.Tessellate(combine);
+            }
+            Assert.That(tess.ElementCount, Is.GreaterThan(0));
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            foreach (var c in contours) { tess.AddContour(c); }
+            tess.Tessellate(combine);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.That(allocated, Is.Zero, "steady-state CombineFunc tessellation should be allocation-free");
         }
 
         [Test]

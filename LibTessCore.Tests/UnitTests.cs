@@ -4,8 +4,12 @@ using System.Linq;
 using System.Text;
 using System.IO;
 using NUnit.Framework;
-using LibTessCore;
 using System.Reflection;
+#if DOUBLE
+using LibTessCore.Double;
+#else
+using LibTessCore;
+#endif
 
 namespace LibTessCore.Tests
 {
@@ -193,6 +197,10 @@ namespace LibTessCore.Tests
             }
         }
 
+#if !DOUBLE
+        // The .testdat index goldens document parity with the original
+        // LibTessDotNet float build; the double build's exact baseline is
+        // snapshots-double.testdat (see SnapshotTests).
         [Test, TestCaseSource(nameof(GetTestCaseData))]
         public void Tessellate_WithAsset_ReturnsExpectedTriangulation(TestCaseData data)
         {
@@ -218,6 +226,7 @@ namespace LibTessCore.Tests
 
             Assert.That(indices.ToArray(), Is.EqualTo(testData.Indices));
         }
+#endif
 
         [Test]
         public void ReuseOutputBuffers_OverWholeCorpus_MatchesFreshInstanceExactly()
@@ -370,11 +379,13 @@ namespace LibTessCore.Tests
             return null;
         }
 
+#if !DOUBLE
         [Test, Explicit("Regenerates the golden .testdat files from the current library output. Run with: dotnet test --filter Name~RegenerateGoldenFiles")]
         public void RegenerateGoldenFiles()
         {
             GenerateTestData();
         }
+#endif
 
         public static void GenerateTestData()
         {

@@ -92,13 +92,13 @@ public partial class Tess
     // Predicate shorthands over vertex indices, so the sweep code below reads
     // like the pointer-based original.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool VertLeq(int a, int b) => Geom.VertLeq(in _mesh.V(a), in _mesh.V(b));
+    private bool VertLeq(int a, int b) => Geom.VertLeq(in _mesh.ST(a), in _mesh.ST(b));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool VertEq(int a, int b) => Geom.VertEq(in _mesh.V(a), in _mesh.V(b));
+    private bool VertEq(int a, int b) => Geom.VertEq(in _mesh.ST(a), in _mesh.ST(b));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Real EdgeSign(int u, int v, int w) => Geom.EdgeSign(in _mesh.V(u), in _mesh.V(v), in _mesh.V(w));
+    private Real EdgeSign(int u, int v, int w) => Geom.EdgeSign(in _mesh.ST(u), in _mesh.ST(v), in _mesh.ST(w));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Real EdgeEval(int u, int v, int w) => Geom.EdgeEval(in _mesh.V(u), in _mesh.V(v), in _mesh.V(w));
+    private Real EdgeEval(int u, int v, int w) => Geom.EdgeEval(in _mesh.ST(u), in _mesh.ST(v), in _mesh.ST(w));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool EdgeGoesLeft(int e) => VertLeq(_mesh.Dst(e), _mesh.Org(e));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -154,6 +154,70 @@ public partial class Tess
         var t1 = EdgeEval(m.Dst(e1), _event, m.Org(e1));
         var t2 = EdgeEval(m.Dst(e2), _event, m.Org(e2));
         return (t1 >= t2);
+    }
+
+    // Precomputed left-hand side of EdgeLeq, for the one caller that compares a
+    // single fixed region against every node it walks past.
+    private int _fixedDst1, _fixedOrg1;
+    private bool _fixedDst1IsEvent, _fixedSign1;
+    private Real _fixedT1;
+
+    /// <summary>
+    /// <see cref="Dict.Find"/> scans the active-region list comparing one fixed
+    /// key against each node in turn, so everything EdgeLeq derives from that
+    /// key — including the whole EdgeEval of its upper edge — is loop-invariant.
+    /// The scan averages well over a hundred nodes on real input, so recomputing
+    /// it per node dominated the sweep. This hoists that half out of the loop;
+    /// <see cref="EdgeLeqFixed"/> then performs the identical arithmetic on the
+    /// varying half, so the ordering it produces is unchanged.
+    /// </summary>
+    internal void PrepareEdgeLeqFixed(int reg1)
+    {
+        var m = _mesh;
+        int e1 = R(reg1)._eUp;
+        _fixedDst1 = m.Dst(e1);
+        _fixedOrg1 = m.Org(e1);
+        _fixedDst1IsEvent = _fixedDst1 == _event;
+        if (!_fixedDst1IsEvent)
+        {
+            _fixedSign1 = EdgeSign(_fixedDst1, _event, _fixedOrg1) >= 0.0f;
+            _fixedT1 = EdgeEval(_fixedDst1, _event, _fixedOrg1);
+        }
+    }
+
+    /// <summary>
+    /// EdgeLeq(fixed, reg2) using the values cached by
+    /// <see cref="PrepareEdgeLeqFixed"/>. Every branch mirrors
+    /// <see cref="EdgeLeq"/> operation for operation.
+    /// </summary>
+    internal bool EdgeLeqFixed(int reg2)
+    {
+        var m = _mesh;
+        int e2 = R(reg2)._eUp;
+        int dst2 = m.Dst(e2);
+
+        if (_fixedDst1IsEvent)
+        {
+            int org2 = m.Org(e2);
+            if (dst2 == _event)
+            {
+                // Two edges right of the sweep line which meet at the sweep event.
+                // Sort them by slope.
+                if (VertLeq(_fixedOrg1, org2))
+                {
+                    return EdgeSign(dst2, _fixedOrg1, org2) <= 0.0f;
+                }
+                return EdgeSign(_fixedDst1, org2, _fixedOrg1) >= 0.0f;
+            }
+            return EdgeSign(dst2, _event, org2) <= 0.0f;
+        }
+        if (dst2 == _event)
+        {
+            return _fixedSign1;
+        }
+
+        // General case - compute signed distance *from* e1, e2 to event
+        return _fixedT1 >= EdgeEval(dst2, _event, m.Org(e2));
     }
 
     private void DeleteRegion(int reg)
@@ -407,8 +471,8 @@ public partial class Tess
     private void VertexWeights(int isect, int org, int dst, out Real w0, out Real w1)
     {
         var m = _mesh;
-        var t1 = Geom.VertL1dist(in m.V(org), in m.V(isect));
-        var t2 = Geom.VertL1dist(in m.V(dst), in m.V(isect));
+        var t1 = Geom.VertL1dist(in m.ST(org), in m.ST(isect));
+        var t2 = Geom.VertL1dist(in m.ST(dst), in m.ST(isect));
 
         w0 = (t2 / (t1 + t2)) / 2.0f;
         w1 = (t1 / (t1 + t2)) / 2.0f;
@@ -599,8 +663,8 @@ public partial class Tess
             return false;
         }
 
-        var tMinUp = Math.Min(m.V(orgUp)._t, m.V(dstUp)._t);
-        var tMaxLo = Math.Max(m.V(orgLo)._t, m.V(dstLo)._t);
+        var tMinUp = Math.Min(m.ST(orgUp)._t, m.ST(dstUp)._t);
+        var tMaxLo = Math.Max(m.ST(orgLo)._t, m.ST(dstLo)._t);
         if( tMinUp > tMaxLo )
         {
             // t ranges do not overlap
@@ -625,12 +689,12 @@ public partial class Tess
         // At this point the edges intersect, at least marginally
 
         int isect = m.NewTempVertex();
-        Geom.EdgeIntersect(m.V(dstUp), m.V(orgUp), m.V(dstLo), m.V(orgLo), ref m.V(isect));
+        Geom.EdgeIntersect(m.ST(dstUp), m.ST(orgUp), m.ST(dstLo), m.ST(orgLo), ref m.ST(isect));
         // The following properties are guaranteed:
-        Debug.Assert(Math.Min(m.V(orgUp)._t, m.V(dstUp)._t) <= m.V(isect)._t);
-        Debug.Assert(m.V(isect)._t <= Math.Max(m.V(orgLo)._t, m.V(dstLo)._t));
-        Debug.Assert(Math.Min(m.V(dstLo)._s, m.V(dstUp)._s) <= m.V(isect)._s);
-        Debug.Assert(m.V(isect)._s <= Math.Max(m.V(orgLo)._s, m.V(orgUp)._s));
+        Debug.Assert(Math.Min(m.ST(orgUp)._t, m.ST(dstUp)._t) <= m.ST(isect)._t);
+        Debug.Assert(m.ST(isect)._t <= Math.Max(m.ST(orgLo)._t, m.ST(dstLo)._t));
+        Debug.Assert(Math.Min(m.ST(dstLo)._s, m.ST(dstUp)._s) <= m.ST(isect)._s);
+        Debug.Assert(m.ST(isect)._s <= Math.Max(m.ST(orgLo)._s, m.ST(orgUp)._s));
 
         if (VertLeq(isect, _event))
         {
@@ -639,8 +703,8 @@ public partial class Tess
             // (If we had perfect numerical precision, this would never happen
             // in the first place). The easiest and safest thing to do is
             // replace the intersection by tess._event.
-            m.V(isect)._s = m.V(_event)._s;
-            m.V(isect)._t = m.V(_event)._t;
+            m.ST(isect)._s = m.ST(_event)._s;
+            m.ST(isect)._t = m.ST(_event)._t;
         }
         // Similarly, if the computed intersection lies to the right of the
         // rightmost origin (which should rarely happen), it can cause
@@ -650,8 +714,8 @@ public partial class Tess
         int orgMin = VertLeq(orgUp, orgLo) ? orgUp : orgLo;
         if (VertLeq(orgMin, isect))
         {
-            m.V(isect)._s = m.V(orgMin)._s;
-            m.V(isect)._t = m.V(orgMin)._t;
+            m.ST(isect)._s = m.ST(orgMin)._s;
+            m.ST(isect)._t = m.ST(orgMin)._t;
         }
 
         if (VertEq(isect, orgUp) || VertEq(isect, orgLo))
@@ -702,15 +766,15 @@ public partial class Tess
             {
                 R(RegionAbove(regUp))._dirty = R(regUp)._dirty = true;
                 m.SplitEdge(Mesh.Sym(eUp));
-                m.V(m.Org(eUp))._s = m.V(_event)._s;
-                m.V(m.Org(eUp))._t = m.V(_event)._t;
+                m.ST(m.Org(eUp))._s = m.ST(_event)._s;
+                m.ST(m.Org(eUp))._t = m.ST(_event)._t;
             }
             if (EdgeSign(dstLo, _event, isect) <= 0.0f)
             {
                 R(regUp)._dirty = R(regLo)._dirty = true;
                 m.SplitEdge(Mesh.Sym(eLo));
-                m.V(m.Org(eLo))._s = m.V(_event)._s;
-                m.V(m.Org(eLo))._t = m.V(_event)._t;
+                m.ST(m.Org(eLo))._s = m.ST(_event)._s;
+                m.ST(m.Org(eLo))._t = m.ST(_event)._t;
             }
             // leave the rest for ConnectRightVertex
             m.FreeTempVertex(isect);
@@ -727,8 +791,8 @@ public partial class Tess
         m.SplitEdge(Mesh.Sym(eUp));
         m.SplitEdge(Mesh.Sym(eLo));
         m.Splice(m.Oprev(eLo), eUp);
-        m.V(m.Org(eUp))._s = m.V(isect)._s;
-        m.V(m.Org(eUp))._t = m.V(isect)._t;
+        m.ST(m.Org(eUp))._s = m.ST(isect)._s;
+        m.ST(m.Org(eUp))._t = m.ST(isect)._t;
         m.FreeTempVertex(isect);
         int handle = _pq.Insert(m.Org(eUp));
         m.V(m.Org(eUp))._pqHandle = handle;
@@ -1102,10 +1166,10 @@ public partial class Tess
     {
         var m = _mesh;
         int e = m.MakeEdge();
-        m.V(m.Org(e))._s = smax;
-        m.V(m.Org(e))._t = t;
-        m.V(m.Dst(e))._s = smin;
-        m.V(m.Dst(e))._t = t;
+        m.ST(m.Org(e))._s = smax;
+        m.ST(m.Org(e))._t = t;
+        m.ST(m.Dst(e))._s = smin;
+        m.ST(m.Dst(e))._t = t;
         _event = m.Dst(e); // initialize it
 
         int reg = NewRegion();

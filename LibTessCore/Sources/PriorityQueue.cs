@@ -32,7 +32,6 @@
 */
 
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 
 #if DOUBLE
@@ -103,12 +102,20 @@ internal sealed class PriorityQueue
         internal int p, r;
     }
 
+    // Explicit quicksort stack, kept alive between tessellations. The loop
+    // always continues on the smaller partition and pushes the larger, so each
+    // pushed range is at most half the previous one and the depth stays
+    // logarithmic; 64 slots cover any input this will ever see, and the resize
+    // guard is there so a pathological case degrades rather than corrupts.
+    private StackItem[] _sortStack = new StackItem[64];
+
     static void Swap(ref int a, ref int b) => (a, b) = (b, a);
 
     public void Init()
     {
-        var verts = _mesh._verts;
-        var stack = new Stack<StackItem>();
+        var st = _mesh._st;
+        var stack = _sortStack;
+        int sp = 0;
         int p, r, i, j, piv;
         uint seed = 2016473283;
 
@@ -123,10 +130,10 @@ internal sealed class PriorityQueue
             _order[i] = piv;
         }
 
-        stack.Push(new StackItem { p = p, r = r });
-        while (stack.Count > 0)
+        stack[sp++] = new StackItem { p = p, r = r };
+        while (sp > 0)
         {
-            var top = stack.Pop();
+            var top = stack[--sp];
             p = top.p;
             r = top.r;
 
@@ -140,26 +147,31 @@ internal sealed class PriorityQueue
                 i = p - 1;
                 j = r + 1;
                 do {
-                    do { ++i; } while (!Geom.VertLeq(in verts[_keys[_order[i]]], in verts[_keys[piv]]));
-                    do { --j; } while (!Geom.VertLeq(in verts[_keys[piv]], in verts[_keys[_order[j]]]));
+                    do { ++i; } while (!Geom.VertLeq(in st[_keys[_order[i]]], in st[_keys[piv]]));
+                    do { --j; } while (!Geom.VertLeq(in st[_keys[piv]], in st[_keys[_order[j]]]));
                     Swap(ref _order[i], ref _order[j]);
                 } while (i < j);
                 Swap(ref _order[i], ref _order[j]);
+                if (sp == stack.Length)
+                {
+                    Array.Resize(ref _sortStack, sp * 2);
+                    stack = _sortStack;
+                }
                 if (i - p < r - j)
                 {
-                    stack.Push(new StackItem { p = j + 1, r = r });
+                    stack[sp++] = new StackItem { p = j + 1, r = r };
                     r = i - 1;
                 }
                 else
                 {
-                    stack.Push(new StackItem { p = p, r = i - 1 });
+                    stack[sp++] = new StackItem { p = p, r = i - 1 };
                     p = j + 1;
                 }
             }
             for (i = p + 1; i <= r; ++i)
             {
                 piv = _order[i];
-                for (j = i; j > p && !Geom.VertLeq(in verts[_keys[piv]], in verts[_keys[_order[j - 1]]]); --j)
+                for (j = i; j > p && !Geom.VertLeq(in st[_keys[piv]], in st[_keys[_order[j - 1]]]); --j)
                 {
                     _order[j] = _order[j - 1];
                 }
@@ -172,7 +184,7 @@ internal sealed class PriorityQueue
         r = _size - 1;
         for (i = p; i < r; ++i)
         {
-            Debug.Assert(Geom.VertLeq(in verts[_keys[_order[i + 1]]], in verts[_keys[_order[i]]]), "Wrong sort");
+            Debug.Assert(Geom.VertLeq(in st[_keys[_order[i + 1]]], in st[_keys[_order[i]]]), "Wrong sort");
         }
 #endif
 
@@ -211,7 +223,7 @@ internal sealed class PriorityQueue
         if (!_heap.Empty)
         {
             int heapMin = _heap.Minimum();
-            if (Geom.VertLeq(in _mesh._verts[heapMin], in _mesh._verts[sortMin]))
+            if (Geom.VertLeq(in _mesh._st[heapMin], in _mesh._st[sortMin]))
                 return _heap.ExtractMin();
         }
         do {
@@ -233,7 +245,7 @@ internal sealed class PriorityQueue
         if (!_heap.Empty)
         {
             int heapMin = _heap.Minimum();
-            if (Geom.VertLeq(in _mesh._verts[heapMin], in _mesh._verts[sortMin]))
+            if (Geom.VertLeq(in _mesh._st[heapMin], in _mesh._st[sortMin]))
                 return heapMin;
         }
         return sortMin;

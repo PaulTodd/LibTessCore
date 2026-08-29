@@ -140,9 +140,10 @@ internal sealed class Dict
     public int Find(int key)
     {
         int node = _head;
+        _tess.PrepareEdgeLeqFixed(key);
         do {
             node = _nodes[node]._next;
-        } while (_nodes[node]._key != Mesh.Nil && !_tess.EdgeLeq(key, _nodes[node]._key));
+        } while (_nodes[node]._key != Mesh.Nil && !_tess.EdgeLeqFixed(_nodes[node]._key));
         return node;
     }
 

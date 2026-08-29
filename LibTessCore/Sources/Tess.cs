@@ -299,7 +299,7 @@ public partial class Tess
             // Reverse the orientation by flipping all the t-coordinates
             for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
             {
-                m.V(v)._t = -m.V(v)._t;
+                m.ST(v)._t = -m.ST(v)._t;
             }
             Vec3.Neg(ref _tUnit);
         }
@@ -331,8 +331,8 @@ public partial class Tess
         // Project the vertices onto the sweep plane
         for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
         {
-            Vec3.Dot(ref m.V(v)._coords, ref _sUnit, out m.V(v)._s);
-            Vec3.Dot(ref m.V(v)._coords, ref _tUnit, out m.V(v)._t);
+            Vec3.Dot(ref m.V(v)._coords, ref _sUnit, out m.ST(v)._s);
+            Vec3.Dot(ref m.V(v)._coords, ref _tUnit, out m.ST(v)._t);
         }
         if (computedNormal)
         {
@@ -343,7 +343,7 @@ public partial class Tess
         bool first = true;
         for (int v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
         {
-            ref var vr = ref m.V(v);
+            ref var vr = ref m.ST(v);
             if (first)
             {
                 _bminX = _bmaxX = vr._s;
@@ -570,7 +570,8 @@ public partial class Tess
                 }
             }
 
-            edge = m.F(f)._anEdge;
+            int faceStart = m.F(f)._anEdge;
+            edge = faceStart;
             faceVerts = 0;
             do {
                 v = m.Org(edge);
@@ -582,7 +583,7 @@ public partial class Tess
                 faceVerts++;
                 edge = m.Lnext(edge);
             }
-            while (edge != m.F(f)._anEdge);
+            while (edge != faceStart);
 
             Debug.Assert(faceVerts <= polySize);
 
@@ -593,6 +594,7 @@ public partial class Tess
         _elementCount = maxFaceCount;
         if (elementType == ElementType.ConnectedPolygons)
             maxFaceCount *= 2;
+
         _elements = new int[maxFaceCount * polySize];
 
         _vertexCount = maxVertexCount;
@@ -614,26 +616,21 @@ public partial class Tess
         int elementIndex = 0;
         for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = m.F(f)._next)
         {
-            if (!m.F(f)._inside) continue;
-
-            if (NoEmptyPolygons)
-            {
-                var area = m.FaceArea(f);
-                if (Math.Abs(area) < Real.Epsilon)
-                {
-                    continue;
-                }
-            }
+            // The pass above numbered exactly the faces that get emitted and
+            // left _n == Undef on every face it skipped, so this one test stands
+            // in for both the _inside check and the NoEmptyPolygons area walk.
+            if (m.F(f)._n == Undef) continue;
 
             // Store polygon
-            edge = m.F(f)._anEdge;
+            int faceStart = m.F(f)._anEdge;
+            edge = faceStart;
             faceVerts = 0;
             do {
                 v = m.Org(edge);
                 _elements[elementIndex++] = m.V(v)._n;
                 faceVerts++;
                 edge = m.Lnext(edge);
-            } while (edge != m.F(f)._anEdge);
+            } while (edge != faceStart);
             // Fill unused.
             for (i = faceVerts; i < polySize; ++i)
             {
@@ -643,12 +640,12 @@ public partial class Tess
             // Store polygon connectivity
             if (elementType == ElementType.ConnectedPolygons)
             {
-                edge = m.F(f)._anEdge;
+                edge = faceStart;
                 do
                 {
                     _elements[elementIndex++] = GetNeighbourFace(edge);
                     edge = m.Lnext(edge);
-                } while (edge != m.F(f)._anEdge);
+                } while (edge != faceStart);
                 // Fill unused.
                 for (i = faceVerts; i < polySize; ++i)
                 {

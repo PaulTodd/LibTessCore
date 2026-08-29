@@ -97,7 +97,7 @@ internal sealed class PriorityHeap
 
     private void FloatDown(int curr)
     {
-        var verts = _mesh._verts;
+        var st = _mesh._st;
         int child;
         int hCurr, hChild;
 
@@ -105,7 +105,7 @@ internal sealed class PriorityHeap
         while (true)
         {
             child = curr << 1;
-            if (child < _size && Geom.VertLeq(in verts[_handles[_nodes[child + 1]]._key], in verts[_handles[_nodes[child]]._key]))
+            if (child < _size && Geom.VertLeq(in st[_handles[_nodes[child + 1]]._key], in st[_handles[_nodes[child]]._key]))
             {
                 ++child;
             }
@@ -113,7 +113,7 @@ internal sealed class PriorityHeap
             Debug.Assert(child <= _max);
 
             hChild = _nodes[child];
-            if (child > _size || Geom.VertLeq(in verts[_handles[hCurr]._key], in verts[_handles[hChild]._key]))
+            if (child > _size || Geom.VertLeq(in st[_handles[hCurr]._key], in st[_handles[hChild]._key]))
             {
                 _nodes[curr] = hCurr;
                 _handles[hCurr]._node = curr;
@@ -128,7 +128,7 @@ internal sealed class PriorityHeap
 
     private void FloatUp(int curr)
     {
-        var verts = _mesh._verts;
+        var st = _mesh._st;
         int parent;
         int hCurr, hParent;
 
@@ -137,7 +137,7 @@ internal sealed class PriorityHeap
         {
             parent = curr >> 1;
             hParent = _nodes[parent];
-            if (parent == 0 || Geom.VertLeq(in verts[_handles[hParent]._key], in verts[_handles[hCurr]._key]))
+            if (parent == 0 || Geom.VertLeq(in st[_handles[hParent]._key], in st[_handles[hCurr]._key]))
             {
                 _nodes[curr] = hCurr;
                 _handles[hCurr]._node = curr;
@@ -236,8 +236,8 @@ internal sealed class PriorityHeap
 
         if (curr <= --_size)
         {
-            var verts = _mesh._verts;
-            if (curr <= 1 || Geom.VertLeq(in verts[_handles[_nodes[curr >> 1]]._key], in verts[_handles[_nodes[curr]]._key]))
+            var st = _mesh._st;
+            if (curr <= 1 || Geom.VertLeq(in st[_handles[_nodes[curr >> 1]]._key], in st[_handles[_nodes[curr]]._key]))
             {
                 FloatDown(curr);
             }

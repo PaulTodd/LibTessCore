@@ -1,4 +1,4 @@
-// Three-way tessellation benchmark: local LibTessCore build vs the published
+﻿// Three-way tessellation benchmark: local LibTessCore build vs the published
 // legacy LibTessDotNet package vs Poly2Tri, all in one process over the same
 // embedded shape corpus (22 shapes).
 //
@@ -42,6 +42,15 @@ else
         case "local": LocalRunner.Run(mode, reps); break;
         case "nuget": NugetRunner.Run(mode, reps); break;
         case "p2t": P2TBench.Run(reps); break;
-        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | all"); break;
+        case "profile": ProfileRunner.Run(reps); break;
+        case "seq":
+            foreach (var leg2 in mode.Split(','))
+            {
+                Reporter.Settle();
+                if (leg2 == "local") LocalRunner.Run("fresh", reps);
+                else if (leg2 == "nuget") NugetRunner.Run("fresh", reps);
+            }
+            break;
+        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | profile | seq | all"); break;
     }
 }

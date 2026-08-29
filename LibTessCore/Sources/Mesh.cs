@@ -52,9 +52,20 @@ internal struct VertexRec
     internal int _prev, _next;          // global vertex list (circular, head = Mesh.VHead)
     internal int _anEdge;
     internal Vec3 _coords;
-    internal Real _s, _t;
     internal int _pqHandle;
     internal int _n;
+}
+
+/// <summary>
+/// The sweep-plane coordinates of one vertex, held in its own arena parallel to
+/// <see cref="VertexRec"/>. Every geometric predicate in <see cref="Geom"/> reads
+/// only s and t, so keeping them in an 8-byte record (16 in double precision)
+/// puts eight vertices on a cache line instead of the 1.6 that fit when s/t were
+/// embedded in the 40-byte vertex record.
+/// </summary>
+internal struct StRec
+{
+    internal Real _s, _t;
 }
 
 internal struct FaceRec
@@ -97,6 +108,7 @@ internal sealed class Mesh
     internal const int EHeadSym = 1;
 
     internal VertexRec[] _verts = new VertexRec[64];
+    internal StRec[] _st = new StRec[64];
     internal object[] _vertData = new object[64];
     internal FaceRec[] _faces = new FaceRec[64];
     internal EdgeRec[] _edges = new EdgeRec[128];
@@ -108,6 +120,8 @@ internal sealed class Mesh
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref VertexRec V(int v) => ref _verts[v];
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref StRec ST(int v) => ref _st[v];
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref FaceRec F(int f) => ref _faces[f];
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -165,11 +179,13 @@ internal sealed class Mesh
             if (_vertCount == _verts.Length)
             {
                 Array.Resize(ref _verts, _verts.Length * 2);
+                Array.Resize(ref _st, _st.Length * 2);
                 Array.Resize(ref _vertData, _vertData.Length * 2);
             }
             v = _vertCount++;
         }
         _verts[v] = default;
+        _st[v] = default;
         return v;
     }
 
@@ -488,7 +504,7 @@ internal sealed class Mesh
         int e = _faces[f]._anEdge;
         do
         {
-            area += (_verts[_edges[e]._Org]._s - _verts[Dst(e)]._s) * (_verts[_edges[e]._Org]._t + _verts[Dst(e)]._t);
+            area += (_st[_edges[e]._Org]._s - _st[Dst(e)]._s) * (_st[_edges[e]._Org]._t + _st[Dst(e)]._t);
             e = _edges[e]._Lnext;
         } while (e != _faces[f]._anEdge);
         return area;
@@ -820,8 +836,8 @@ internal sealed class Mesh
                     if ((curNv + symNv - 2) <= maxVertsPerFace)
                     {
                         // Merge if the resulting poly is convex.
-                        if (Geom.VertCCW(in _verts[Org(Lprev(eCur))], in _verts[Org(eCur)], in _verts[Org(Lnext(Lnext(eSym)))]) &&
-                            Geom.VertCCW(in _verts[Org(Lprev(eSym))], in _verts[Org(eSym)], in _verts[Org(Lnext(Lnext(eCur)))]))
+                        if (Geom.VertCCW(in _st[Org(Lprev(eCur))], in _st[Org(eCur)], in _st[Org(Lnext(Lnext(eSym)))]) &&
+                            Geom.VertCCW(in _st[Org(Lprev(eSym))], in _st[Org(eSym)], in _st[Org(Lnext(Lnext(eCur)))]))
                         {
                             eNext = _edges[eSym]._Lnext;
                             Delete(eSym);

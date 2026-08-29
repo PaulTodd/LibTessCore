@@ -41,9 +41,10 @@ namespace LibTessCore;
 #endif
 
 /// <summary>
-/// Geometric predicates over vertex records. Vertices live in the mesh arena
-/// (see <see cref="Mesh"/>); the predicates take direct references to the
-/// records, so no handle lookups happen inside the math.
+/// Geometric predicates over sweep-plane coordinates. The s/t pairs live in
+/// their own arena parallel to the vertex records (see <see cref="Mesh"/>), so
+/// these routines touch only the 8 bytes they actually read and no handle
+/// lookups happen inside the math.
 /// </summary>
 internal static class Geom
 {
@@ -59,19 +60,19 @@ internal static class Geom
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool VertCCW(in VertexRec u, in VertexRec v, in VertexRec w)
+    public static bool VertCCW(in StRec u, in StRec v, in StRec w)
     {
         return (u._s * (v._t - w._t) + v._s * (w._t - u._t) + w._s * (u._t - v._t)) >= 0.0f;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool VertEq(in VertexRec lhs, in VertexRec rhs)
+    public static bool VertEq(in StRec lhs, in StRec rhs)
     {
         return lhs._s == rhs._s && lhs._t == rhs._t;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool VertLeq(in VertexRec lhs, in VertexRec rhs)
+    public static bool VertLeq(in StRec lhs, in StRec rhs)
     {
         return (lhs._s < rhs._s) || (lhs._s == rhs._s && lhs._t <= rhs._t);
     }
@@ -87,7 +88,7 @@ internal static class Geom
     /// let r be the negated result (this evaluates (uw)(v->s)), then
     /// r is guaranteed to satisfy MIN(u->t,w->t) &lt;= r &lt;= MAX(u->t,w->t).
     /// </summary>
-    public static Real EdgeEval(in VertexRec u, in VertexRec v, in VertexRec w)
+    public static Real EdgeEval(in StRec u, in StRec v, in StRec w)
     {
         var gapL = v._s - u._s;
         var gapR = w._s - v._s;
@@ -113,7 +114,7 @@ internal static class Geom
     /// as v is above, on, or below the edge uw.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Real EdgeSign(in VertexRec u, in VertexRec v, in VertexRec w)
+    public static Real EdgeSign(in StRec u, in StRec v, in StRec w)
     {
         var gapL = v._s - u._s;
         var gapR = w._s - v._s;
@@ -127,12 +128,12 @@ internal static class Geom
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static bool TransLeq(in VertexRec lhs, in VertexRec rhs)
+    public static bool TransLeq(in StRec lhs, in StRec rhs)
     {
         return (lhs._t < rhs._t) || (lhs._t == rhs._t && lhs._s <= rhs._s);
     }
 
-    public static Real TransEval(in VertexRec u, in VertexRec v, in VertexRec w)
+    public static Real TransEval(in StRec u, in StRec v, in StRec w)
     {
         var gapL = v._t - u._t;
         var gapR = w._t - v._t;
@@ -153,7 +154,7 @@ internal static class Geom
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Real TransSign(in VertexRec u, in VertexRec v, in VertexRec w)
+    public static Real TransSign(in StRec u, in StRec v, in StRec w)
     {
         var gapL = v._t - u._t;
         var gapR = w._t - v._t;
@@ -167,7 +168,7 @@ internal static class Geom
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static Real VertL1dist(in VertexRec u, in VertexRec v)
+    public static Real VertL1dist(in StRec u, in StRec v)
     {
         return Math.Abs(u._s - v._s) + Math.Abs(u._t - v._t);
     }
@@ -187,16 +188,16 @@ internal static class Geom
                 : (y + (x-y) * (b/(a+b))));
     }
 
-    static void Swap(ref VertexRec a, ref VertexRec b) => (a, b) = (b, a);
+    static void Swap(ref StRec a, ref StRec b) => (a, b) = (b, a);
 
     /// <summary>
     /// Given edges (o1,d1) and (o2,d2), compute their point of intersection.
     /// The computed point is guaranteed to lie in the intersection of the
     /// bounding rectangles defined by each edge.
-    /// The endpoint records are taken by value: only s/t are read, and the
-    /// routine reorders them locally.
+    /// The endpoints are taken by value because the routine reorders them
+    /// locally; an StRec is two Reals, so the copies are register-sized.
     /// </summary>
-    public static void EdgeIntersect(VertexRec o1, VertexRec d1, VertexRec o2, VertexRec d2, ref VertexRec v)
+    public static void EdgeIntersect(StRec o1, StRec d1, StRec o2, StRec d2, ref StRec v)
     {
         // This is certainly not the most efficient way to find the intersection
         // of two line segments, but it is very numerically stable.

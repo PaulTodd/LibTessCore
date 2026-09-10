@@ -43,9 +43,10 @@ namespace Bench
     /// <summary>Shared measurement loop: repeated timed passes + allocation and GC probes.</summary>
     public static class Reporter
     {
-        public static void Measure(string label, string mode, int reps, Func<ulong> pass,
+        public static ulong Measure(string label, string mode, int reps, Func<ulong> pass,
             Func<int> triangles, string suffix)
         {
+            if (reps < 1) throw new ArgumentOutOfRangeException(nameof(reps));
             // Warmup + correctness hash. Every subsequent pass must reproduce
             // it exactly (indices AND coordinates) — a leg whose output drifts
             // between passes is broken, and a silently different result would
@@ -81,12 +82,19 @@ namespace Bench
             int gen0Per10 = GC.CollectionCount(0) - gc0;
 
             string hashText = hash == 0 ? "" : $"hash={hash:X16}  ";
-            Console.WriteLine($"{label,-7} {mode,-6} median={times[times.Count / 2],8:F2}ms  min={times[0],8:F2}ms  " +
-                $"alloc/pass={allocPerPass / 1024.0 / 1024.0,6:F2}MB  gen0/10pass={gen0Per10,3}  " +
-                $"ws={Environment.WorkingSet / 1024.0 / 1024.0,6:F1}MB  {hashText}tris={triangles()}{suffix}");
+            Console.WriteLine($"{label,-7} {mode,-9} median={times[times.Count / 2],8:F2}ms  min={times[0],8:F2}ms  " +
+                $"alloc/pass={allocPerPass,10}B  gen0/10pass={gen0Per10,3}  " +
+                $"{hashText}tris={triangles()}{suffix}");
+            return hash;
         }
 
-        /// <summary>Give each leg a clean GC slate so interleaved runs don't bleed into each other.</summary>
+        public static void CheckFreshHashes(ulong local, ulong legacy)
+        {
+            if (local != legacy)
+                throw new InvalidOperationException($"Fresh output differs: local={local:X16}, legacy={legacy:X16}");
+        }
+
+        /// <summary>Collect unreachable objects between legs; this does not isolate process memory.</summary>
         public static void Settle()
         {
             GC.Collect();

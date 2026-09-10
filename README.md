@@ -118,7 +118,8 @@ var tess = new Tess { ReuseOutputBuffers = true };
 ```
 
 The flag is off by default. With it on, the arrays are kept between calls and only reallocated
-when a result needs more room than the last one, which means two things for the calling code:
+when a result exceeds their capacity. Capacity doubles as needed, so gradually larger results
+do not allocate new arrays on every call. This means two things for the calling code:
 
 * **The arrays are no longer sized to the result.** Read exactly `ElementCount` and `VertexCount`
   entries and ignore the tail. The example above is already written this way and needs no change;
@@ -160,43 +161,56 @@ asserts exactly that.
 
 `Bench\run-bench.cmd` builds and runs an interleaved three-way comparison — LibTessCore, the
 published legacy LibTessDotNet 1.1.15 package, and Poly2Tri — over the 22-shape corpus in one
-process. Representative results (Windows, .NET 10, medians of interleaved rounds; run it on your
-own machine for real numbers):
+process, including both output-buffer reuse modes. It prints allocation counts in exact bytes
+per pass. Historical results below are rounded measurements from Windows and .NET 10; run the
+benchmark on your machine for current timings and exact allocations.
 
 **Full suite — 22 shapes x 5 winding rules per pass:**
 
-| Library | Time/pass | Allocations/pass | Working set |
-|---|---|---|---|
-| LibTessCore, reused instance + `ReuseOutputBuffers` | ~165 ms | **0 MB** | ~40 MB |
-| LibTessCore, reused instance | ~165 ms | 1.5 MB | ~52 MB |
-| LibTessCore, new instance per shape | ~180 ms | 24 MB | ~51 MB |
-| LibTessDotNet 1.1.15, new instance | ~245 ms | 44 MB | ~66 MB |
-| LibTessDotNet 1.1.15, reused instance | ~390 ms | 1.5 MB | ~52 MB |
+| Library | Time/pass | Allocations/pass (rounded) |
+|---|---|---|
+| LibTessCore, reused instance + `ReuseOutputBuffers` | ~165 ms | <0.01 MiB |
+| LibTessCore, reused instance | ~165 ms | 1.5 MiB |
+| LibTessCore, new instance per shape | ~180 ms | 24 MiB |
+| LibTessDotNet 1.1.15, new instance | ~245 ms | 44 MiB |
+| LibTessDotNet 1.1.15, reused instance | ~390 ms | 1.5 MiB |
 
 **Single winding rule (EvenOdd), one triangulation per shape — the only mode Poly2Tri supports:**
 
-| Library | Time/pass | Allocations/pass |
+| Library | Time/pass | Allocations/pass (rounded) |
 |---|---|---|
-| LibTessCore, reused instance + `ReuseOutputBuffers` | ~38 ms | **0 MB** |
-| LibTessCore, reused instance | ~38 ms | 0.5 MB |
-| LibTessCore, new instance per shape | ~38 ms | 5.9 MB |
-| Poly2Tri | ~45 ms | 9.6 MB |
-| LibTessDotNet 1.1.15 | ~56 ms | 10.6 MB |
+| LibTessCore, reused instance + `ReuseOutputBuffers` | ~38 ms | <0.01 MiB |
+| LibTessCore, reused instance | ~38 ms | 0.5 MiB |
+| LibTessCore, new instance per shape | ~38 ms | 5.9 MiB |
+| Poly2Tri | ~45 ms | 9.6 MiB |
+| LibTessDotNet 1.1.15 | ~56 ms | 10.6 MiB |
 
 Notes:
 
 * The benchmark hashes every output index **and the bitwise coordinates of every output
   vertex**, verifies every measured pass against its warm-up hash, and cross-checks the two
-  libraries: LibTessCore's output is bit-identical to the legacy package's, coordinates
-  included, in fresh mode. (The legacy package returns differently-ordered output when an
-  instance is reused — a quirk LibTessCore fixed — so its reuse leg hashes differently.)
+  libraries automatically in the default `all` run: LibTessCore's output is bit-identical to
+  the legacy package's, coordinates included, in fresh mode. (The legacy package returns
+  differently-ordered output when an instance is reused — a quirk LibTessCore fixed — so its
+  reuse leg hashes differently.)
+  Hashing is included in both libraries' timings.
+* Allocation counts measure bytes allocated during a warmed-up pass, not memory retained by
+  the instance. Rounded results below 0.01 MiB do not establish zero allocation. The previous
+  working-set figures have been removed because all legs share one process; collecting garbage
+  between legs does not make process working set a per-library measurement.
+* `LibTessCore.Bench.exe memory` reports local retained buffer capacity after a large job, a
+  small job, `Reset()`, and `TrimExcess()`. This probe also runs at the end of `all`. It reads
+  array lengths and managed element sizes outside timed passes, covering mesh, sweep,
+  priority-queue and output buffers. Its byte counts exclude object/array headers and user
+  payload objects; they are not a total managed-heap or process-memory measurement.
 * `LibTessCore.Bench.exe merge` probes polygon merging (`polySize` > 3): a convex fan with
   n=8000 and polySize=1000 merges in ~4.7 ms/pass; the pre-optimization recounting logic took
   ~13.6 ms and grew quadratically.
 * `LibTessCore.Bench.exe combine` probes a 2001-intersection star with payloads: the legacy
   combine contract costs ~188 KB of arrays per pass, the `CombineFunc` contract 0 bytes.
 * `LibTessCore.Bench.exe regions` probes inputs with many simultaneously active sweep regions
-  (stacked strips), where the sweep dictionary's search dominates. The skip-list index keeps
+  (stacked strips), where the sweep dictionary's search dominates. Input arrays are prepared
+  before timing. The skip-list index keeps
   that search logarithmic: at 16,000 concurrent regions a pass takes ~36 ms against ~854 ms
   for the plain linear scan (23x), while the 22-shape corpus — which never exceeds a few
   hundred concurrent regions — is unaffected and bit-identical.

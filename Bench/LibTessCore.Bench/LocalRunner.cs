@@ -43,7 +43,7 @@ namespace Bench
         /// ReuseOutputBuffers, which has no counterpart in the legacy package, so
         /// those legs are for tracking this library against itself.
         /// </summary>
-        public static void Run(string mode, int reps)
+        public static ulong Run(string mode, int reps)
         {
             var shapes = Convert(BenchData.Load());
             var windings = mode.EndsWith("1") ? new[] { WindingRule.EvenOdd } : AllWindings;
@@ -86,7 +86,7 @@ namespace Bench
             }
 
             var asm = typeof(Tess).Assembly.GetName();
-            Reporter.Measure("local", mode, reps, Pass, () => _triangles, $"  ({asm.Name} v{asm.Version})");
+            return Reporter.Measure("local", mode, reps, Pass, () => _triangles, $"  ({asm.Name} v{asm.Version})");
         }
     }
 }

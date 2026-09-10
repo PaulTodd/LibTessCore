@@ -45,14 +45,13 @@ namespace LibTessCore;
 /// pre-sorted in one batch (deterministic randomized quicksort), vertices
 /// discovered later (edge intersections) go into the handle-based
 /// <see cref="PriorityHeap"/>. ExtractMin merges the two sources.
-/// Handles: negative = sort array slot, positive = heap handle.
+/// Handles: negative = sorted array slot (assigned by Init), positive = heap handle.
 /// </summary>
 internal sealed class PriorityQueue
 {
     private readonly Mesh _mesh;
     private readonly PriorityHeap _heap;
     private int[] _keys;
-    private int[] _order = Array.Empty<int>();
 
     private int _size, _max;
     private bool _initialized;
@@ -66,7 +65,7 @@ internal sealed class PriorityQueue
         // intersections), which is a small fraction of the input. Start it
         // small and let it grow; sizing it at initialSize wasted two
         // arrays of that length per tessellation.
-        _heap = new PriorityHeap(mesh, Math.Min(initialSize, 32));
+        _heap = new PriorityHeap(mesh, Math.Clamp(initialSize, 1, 32));
 
         _keys = new int[initialSize];
 
@@ -90,8 +89,9 @@ internal sealed class PriorityQueue
         _initialized = false;
         if (_keys.Length < initialSize)
         {
+            // Keep geometric slack for a sequence of gradually growing inputs.
             // Old contents are garbage; a fresh array beats resize-and-copy.
-            _keys = new int[initialSize];
+            _keys = new int[Mesh.GrownSize(_keys.Length, initialSize, 8)];
         }
         _max = _keys.Length;
         _heap.Reset();
@@ -119,14 +119,11 @@ internal sealed class PriorityQueue
 
         p = 0;
         r = _size - 1;
-        if (_order.Length < _size + 1)
-        {
-            _order = new int[_size + 1];
-        }
-        for (piv = 0, i = p; i <= r; ++piv, ++i)
-        {
-            _order[i] = piv;
-        }
+
+        // Sort the vertex ids themselves. The partitioning, pivot selection
+        // and swaps match the former indirect sort exactly, including ties.
+        // Assign handles afterwards so deletions can address the sorted slots
+        // directly, without retaining a second array of original positions.
 
         stack[sp++] = new StackItem { p = p, r = r };
         while (sp > 0)
@@ -139,17 +136,17 @@ internal sealed class PriorityQueue
             {
                 seed = seed * 1539415821 + 1;
                 i = p + (int)(seed % (r - p + 1));
-                piv = _order[i];
-                _order[i] = _order[p];
-                _order[p] = piv;
+                piv = _keys[i];
+                _keys[i] = _keys[p];
+                _keys[p] = piv;
                 i = p - 1;
                 j = r + 1;
                 do {
-                    do { ++i; } while (!Geom.VertLeq(in st[_keys[_order[i]]], in st[_keys[piv]]));
-                    do { --j; } while (!Geom.VertLeq(in st[_keys[piv]], in st[_keys[_order[j]]]));
-                    Swap(ref _order[i], ref _order[j]);
+                    do { ++i; } while (!Geom.VertLeq(in st[_keys[i]], in st[piv]));
+                    do { --j; } while (!Geom.VertLeq(in st[piv], in st[_keys[j]]));
+                    Swap(ref _keys[i], ref _keys[j]);
                 } while (i < j);
-                Swap(ref _order[i], ref _order[j]);
+                Swap(ref _keys[i], ref _keys[j]);
                 if (sp == stack.Length)
                 {
                     var bigger = new StackItem[checked(stack.Length * 2)];
@@ -169,12 +166,12 @@ internal sealed class PriorityQueue
             }
             for (i = p + 1; i <= r; ++i)
             {
-                piv = _order[i];
-                for (j = i; j > p && !Geom.VertLeq(in st[_keys[piv]], in st[_keys[_order[j - 1]]]); --j)
+                piv = _keys[i];
+                for (j = i; j > p && !Geom.VertLeq(in st[piv], in st[_keys[j - 1]]); --j)
                 {
-                    _order[j] = _order[j - 1];
+                    _keys[j] = _keys[j - 1];
                 }
-                _order[j] = piv;
+                _keys[j] = piv;
             }
         }
 
@@ -183,34 +180,43 @@ internal sealed class PriorityQueue
         r = _size - 1;
         for (i = p; i < r; ++i)
         {
-            Debug.Assert(Geom.VertLeq(in st[_keys[_order[i + 1]]], in st[_keys[_order[i]]]), "Wrong sort");
+            Debug.Assert(Geom.VertLeq(in st[_keys[i + 1]], in st[_keys[i]]), "Wrong sort");
         }
 #endif
+
+        for (i = 0; i < _size; ++i)
+        {
+            _mesh.V(_keys[i])._pqHandle = -(i + 1);
+        }
 
         _max = _size;
         _initialized = true;
         _heap.Init();
     }
 
-    public int Insert(int value)
+    /// <summary>Adds an input vertex; Init assigns its handle after sorting.</summary>
+    public void AddInitial(int value)
     {
-        if (_initialized)
-        {
-            return _heap.Insert(value);
-        }
+        Debug.Assert(!_initialized);
 
         // Grow only when the array is actually full, so a queue sized to its
         // input never resizes at all.
         int curr = _size;
         if (curr == _max)
         {
-            _max = checked(_max * 2);
+            _max = Mesh.GrownSize(_max, checked(curr + 1), 8);
             Array.Resize(ref _keys, _max);
         }
 
         _keys[curr] = value;
         _size = curr + 1;
-        return -(curr + 1);
+    }
+
+    /// <summary>Adds an intersection vertex discovered after Init.</summary>
+    public int Insert(int value)
+    {
+        Debug.Assert(_initialized);
+        return _heap.Insert(value);
     }
 
     public int ExtractMin()
@@ -221,7 +227,7 @@ internal sealed class PriorityQueue
         {
             return _heap.ExtractMin();
         }
-        int sortMin = _keys[_order[_size - 1]];
+        int sortMin = _keys[_size - 1];
         if (!_heap.Empty)
         {
             int heapMin = _heap.Minimum();
@@ -230,7 +236,7 @@ internal sealed class PriorityQueue
         }
         do {
             --_size;
-        } while (_size > 0 && _keys[_order[_size - 1]] == Mesh.Nil);
+        } while (_size > 0 && _keys[_size - 1] == Mesh.Nil);
 
         return sortMin;
     }
@@ -243,7 +249,7 @@ internal sealed class PriorityQueue
         {
             return _heap.Minimum();
         }
-        int sortMin = _keys[_order[_size - 1]];
+        int sortMin = _keys[_size - 1];
         if (!_heap.Empty)
         {
             int heapMin = _heap.Minimum();
@@ -267,7 +273,7 @@ internal sealed class PriorityQueue
         Debug.Assert(curr < _max && _keys[curr] != Mesh.Nil);
 
         _keys[curr] = Mesh.Nil;
-        while (_size > 0 && _keys[_order[_size - 1]] == Mesh.Nil)
+        while (_size > 0 && _keys[_size - 1] == Mesh.Nil)
         {
             --_size;
         }

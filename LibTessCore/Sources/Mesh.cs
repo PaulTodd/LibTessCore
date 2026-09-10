@@ -292,12 +292,18 @@ internal sealed class Mesh
         _edgeFree = e;
     }
 
-    static int GrownSize(int current, int needed, int floor)
+    internal static int GrownSize(int current, int needed, int floor)
     {
         int size = Math.Max(floor, current);
         while (size < needed)
         {
-            size = checked(size * 2);
+            // Cap the geometric step without overflowing. An impossible request
+            // still reaches the array allocator and fails normally.
+            if (size > Array.MaxLength / 2)
+            {
+                return Math.Max(Array.MaxLength, needed);
+            }
+            size *= 2;
         }
         return size;
     }
@@ -305,9 +311,10 @@ internal sealed class Mesh
     /// <summary>
     /// Reserves room for one incoming contour of the given vertex count — one
     /// vertex record and one half-edge pair per input vertex, plus slack for
-    /// the list heads and sweep sentinels. One resize up front replaces the
-    /// doubling ladder the append loop would otherwise climb; the growth
-    /// progression (and therefore every allocation index) is unchanged.
+    /// the list heads and sweep sentinels. A contour creates only two faces;
+    /// triangle faces are reserved separately once the output mode is known.
+    /// One resize up front replaces the doubling ladder the append loop would
+    /// otherwise climb without changing allocation indices.
     /// </summary>
     public void EnsureContourCapacity(int contourVertexCount)
     {
@@ -326,15 +333,53 @@ internal sealed class Mesh
                 Array.Resize(ref _vertData, newSize);
             }
         }
-        int facesNeeded = checked(_faceCount + contourVertexCount + 8);
-        if (facesNeeded > _faces.Length)
-        {
-            Array.Resize(ref _faces, GrownSize(_faces.Length, facesNeeded, 64));
-        }
+        EnsureAdditionalFaceCapacity(2);
         int edgesNeeded = checked(_edgeCount + 2 * contourVertexCount + 8);
         if (edgesNeeded > _edges.Length)
         {
             Array.Resize(ref _edges, GrownSize(_edges.Length, edgesNeeded, 128));
+        }
+    }
+
+    /// <summary>
+    /// Reserves the extra faces needed to triangulate the interior regions.
+    /// A retained arena large enough for the vertex high-water count normally
+    /// already suffices, so warmed calls skip the counting pass. This shortcut
+    /// is only a sizing heuristic: NewFace still grows on demand if necessary.
+    /// </summary>
+    public void EnsureTessellationFaceCapacity()
+    {
+        if (_faces.Length >= _vertCount)
+        {
+            return;
+        }
+
+        int additionalFaces = 0;
+        for (int f = _faces[FHead]._next; f != FHead; f = _faces[f]._next)
+        {
+            if (_faces[f]._inside)
+            {
+                // A monotone n-gon becomes n-2 triangles; its existing face
+                // supplies one of those records.
+                additionalFaces = checked(additionalFaces + Math.Max(0, FaceVertsCount(f) - 3));
+            }
+        }
+        EnsureAdditionalFaceCapacity(additionalFaces);
+    }
+
+    private void EnsureAdditionalFaceCapacity(int additionalFaces)
+    {
+        int available = _faces.Length - _faceCount;
+        // The sweep may have freed many faces. Reuse those slots before
+        // deciding that the arena needs to grow, stopping as soon as it fits.
+        for (int f = _faceFree; additionalFaces > available && f != Nil; f = _faces[f]._next)
+        {
+            available++;
+        }
+        if (additionalFaces > available)
+        {
+            int needed = checked(_faces.Length + (additionalFaces - available));
+            Array.Resize(ref _faces, GrownSize(_faces.Length, needed, 64));
         }
     }
 

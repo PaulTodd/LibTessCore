@@ -5,9 +5,10 @@
 //
 // Usage:
 //   LibTessCore.Bench                 - full interleaved comparison (default)
-//   LibTessCore.Bench local  <mode>   - one leg; modes: fresh|reuse|fresh1|reuse1
+//   LibTessCore.Bench local  <mode>   - modes: fresh|reuse|reusebuf, suffix 1 for EvenOdd
 //   LibTessCore.Bench nuget  <mode>
 //   LibTessCore.Bench p2t
+//   LibTessCore.Bench memory          - retained local array capacity across job sizes
 using Bench;
 
 if (args.Length == 0 || args[0] == "all")
@@ -17,10 +18,12 @@ if (args.Length == 0 || args[0] == "all")
     for (int round = 1; round <= 3; round++)
     {
         System.Console.WriteLine($"--- round {round} ---");
-        Reporter.Settle(); NugetRunner.Run("fresh", reps);
-        Reporter.Settle(); LocalRunner.Run("fresh", reps);
+        Reporter.Settle(); ulong legacy = NugetRunner.Run("fresh", reps);
+        Reporter.Settle(); ulong local = LocalRunner.Run("fresh", reps);
+        Reporter.CheckFreshHashes(local, legacy);
         Reporter.Settle(); NugetRunner.Run("reuse", reps);
         Reporter.Settle(); LocalRunner.Run("reuse", reps);
+        Reporter.Settle(); LocalRunner.Run("reusebuf", reps);
     }
     System.Console.WriteLine();
     System.Console.WriteLine("=== Single winding (EvenOdd), comparable to Poly2Tri ===");
@@ -28,22 +31,28 @@ if (args.Length == 0 || args[0] == "all")
     {
         System.Console.WriteLine($"--- round {round} ---");
         Reporter.Settle(); P2TBench.Run(reps);
-        Reporter.Settle(); LocalRunner.Run("fresh1", reps);
+        Reporter.Settle(); ulong local = LocalRunner.Run("fresh1", reps);
         Reporter.Settle(); LocalRunner.Run("reuse1", reps);
-        Reporter.Settle(); NugetRunner.Run("fresh1", reps);
+        Reporter.Settle(); LocalRunner.Run("reusebuf1", reps);
+        Reporter.Settle(); ulong legacy = NugetRunner.Run("fresh1", reps);
+        Reporter.CheckFreshHashes(local, legacy);
     }
+    System.Console.WriteLine();
+    MemoryRunner.Run();
 }
 else
 {
     var leg = args[0];
     var mode = args.Length > 1 ? args[1] : "fresh";
     int reps = args.Length > 2 ? int.Parse(args[2]) : 11;
+    if (reps < 1) throw new ArgumentOutOfRangeException(nameof(reps), "Repetitions must be positive.");
     switch (leg)
     {
         case "local": LocalRunner.Run(mode, reps); break;
         case "nuget": NugetRunner.Run(mode, reps); break;
         case "p2t": P2TBench.Run(reps); break;
         case "profile": ProfileRunner.Run(reps); break;
+        case "memory": MemoryRunner.Run(); break;
         case "combine":
         {
             // Combine-contract probe: an n-pointed star polygon (connect every
@@ -66,12 +75,13 @@ else
             {
                 var tess = new LibTessCore.Tess { ReuseOutputBuffers = true };
                 pass(tess); pass(tess); // warm
-                long alloc0 = GC.GetAllocatedBytesForCurrentThread();
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 for (int r = 0; r < reps; r++) pass(tess);
                 sw.Stop();
-                long alloc = (GC.GetAllocatedBytesForCurrentThread() - alloc0) / reps;
-                System.Console.WriteLine($"combine {label,-8} {sw.Elapsed.TotalMilliseconds / reps,9:F3} ms/pass  alloc/pass={alloc / 1024.0,8:F1}KB  tris={tess.ElementCount}");
+                long alloc0 = GC.GetAllocatedBytesForCurrentThread();
+                pass(tess);
+                long alloc = GC.GetAllocatedBytesForCurrentThread() - alloc0;
+                System.Console.WriteLine($"combine {label,-8} {sw.Elapsed.TotalMilliseconds / reps,9:F3} ms/pass  alloc/pass={alloc,10}B  tris={tess.ElementCount}");
             }
             Measure("legacy", t => { t.AddContour(star); t.Tessellate(LibTessCore.WindingRule.EvenOdd, LibTessCore.ElementType.Polygons, 3, legacy); });
             Measure("func", t => { t.AddContour(star); t.Tessellate(func); });
@@ -88,19 +98,10 @@ else
             foreach (int n in new[] { 1000, 4000, 16000 })
             {
                 var tess = new LibTessCore.Tess { ReuseOutputBuffers = true };
+                var strips = MemoryRunner.CreateStrips(n);
                 void Pass()
                 {
-                    for (int i = 0; i < n; i++)
-                    {
-                        float x0 = i * 0.0001f, y0 = i * 2;
-                        tess.AddContour(new[]
-                        {
-                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(x0, y0, 0)),
-                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(1000 + x0, y0, 0)),
-                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(1000 + x0, y0 + 1, 0)),
-                            new LibTessCore.ContourVertex(new LibTessCore.Vec3(x0, y0 + 1, 0)),
-                        });
-                    }
+                    foreach (var strip in strips) tess.AddContour(strip);
                     tess.Tessellate();
                 }
                 Pass(); // warm
@@ -148,6 +149,6 @@ else
                 else if (leg2 == "nuget") NugetRunner.Run("fresh", reps);
             }
             break;
-        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | profile | merge | combine | regions | seq | all"); break;
+        default: System.Console.WriteLine($"Unknown leg '{leg}'. Use: local | nuget | p2t | profile | merge | combine | regions | memory | seq | all"); break;
     }
 }

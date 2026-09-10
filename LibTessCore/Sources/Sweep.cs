@@ -1294,12 +1294,7 @@ public partial class Tess
 
         for (v = m.V(Mesh.VHead)._next; v != Mesh.VHead; v = m.V(v)._next)
         {
-            int handle = _pq.Insert(v);
-            m.V(v)._pqHandle = handle;
-            if (handle == PriorityHeap.InvalidHandle)
-            {
-                throw new InvalidOperationException("PQHandle should not be invalid");
-            }
+            _pq.AddInitial(v);
         }
         _pq.Init();
     }

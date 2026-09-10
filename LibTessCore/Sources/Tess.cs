@@ -255,7 +255,8 @@ public partial class Tess
     /// <see cref="Vertices"/> arrays between calls and only allocates when a
     /// result needs more room than the last one. On a reused instance this
     /// removes most of what is left of the per-call allocation, because those
-    /// two arrays are the bulk of it.
+    /// two arrays are the bulk of it. Capacity grows geometrically to avoid
+    /// reallocating on every call when results gradually become larger.
     ///
     /// In exchange the arrays are no longer sized to the result: read exactly
     /// <see cref="ElementCount"/> and <see cref="VertexCount"/> entries and
@@ -572,6 +573,7 @@ public partial class Tess
     private void TessellateInterior()
     {
         var m = _mesh;
+        m.EnsureTessellationFaceCapacity();
         int f, next;
         for (f = m.F(Mesh.FHead)._next; f != Mesh.FHead; f = next)
         {
@@ -678,11 +680,11 @@ public partial class Tess
 
         if (_elements.Length < elementCapacity)
         {
-            _elements = GC.AllocateUninitializedArray<int>(elementCapacity);
+            _elements = GC.AllocateUninitializedArray<int>(Mesh.GrownSize(_elements.Length, elementCapacity, 4));
         }
         if (_vertices.Length < vertexCount)
         {
-            _vertices = new ContourVertex[vertexCount];
+            _vertices = new ContourVertex[Mesh.GrownSize(_vertices.Length, vertexCount, 4)];
         }
         else if (_verticesHadData && _verticesFilled > vertexCount)
         {
@@ -1194,17 +1196,19 @@ public partial class Tess
     public void Tessellate(WindingRule windingRule = WindingRule.EvenOdd, ElementType elementType = ElementType.Polygons, int polySize = 3,
         CombineCallback? combineCallback = null, Vec3 normal = new Vec3())
     {
-        // Compatibility adapter: rebuild the legacy per-intersection arrays.
-        // This is exactly as allocating as the old contract was; the
-        // CombineFunc overload is the allocation-free path.
         CombineFunc? adapted = combineCallback == null
             ? null
-            : (Vec3 position, in VertexCombineSources sources) => combineCallback(
-                position,
-                new object?[] { sources.Data0, sources.Data1, sources.Data2, sources.Data3 },
-                new Real[] { sources.Weight0, sources.Weight1, sources.Weight2, sources.Weight3 });
+            : AdaptCombineCallback(combineCallback);
         TessellateCore(windingRule, elementType, polySize, adapted, normal);
     }
+
+    // Keep the capturing lambda in a separate method: otherwise the compiler
+    // allocates its closure even when the caller supplies no callback.
+    private static CombineFunc AdaptCombineCallback(CombineCallback callback) =>
+        (Vec3 position, in VertexCombineSources sources) => callback(
+            position,
+            new object?[] { sources.Data0, sources.Data1, sources.Data2, sources.Data3 },
+            new Real[] { sources.Weight0, sources.Weight1, sources.Weight2, sources.Weight3 });
 
     /// <summary>
     /// Tessellates the input contours with an allocation-free combine

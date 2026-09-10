@@ -52,7 +52,7 @@ namespace Bench
         /// "fresh1"/"reuse1" run EvenOdd only (comparable to Poly2Tri).
         /// "reuse*" recycles one Tess instance.
         /// </summary>
-        public static void Run(string mode, int reps)
+        public static ulong Run(string mode, int reps)
         {
             var shapes = Convert(BenchData.Load());
             var windings = mode.EndsWith("1") ? new[] { WindingRule.EvenOdd } : AllWindings;
@@ -93,7 +93,7 @@ namespace Bench
             }
 
             var asm = typeof(Tess).Assembly.GetName();
-            Reporter.Measure("nuget", mode, reps, Pass, () => _triangles, $"  ({asm.Name} v{asm.Version})");
+            return Reporter.Measure("nuget", mode, reps, Pass, () => _triangles, $"  ({asm.Name} v{asm.Version})");
         }
     }
 }
